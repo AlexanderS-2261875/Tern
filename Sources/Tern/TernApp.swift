@@ -67,6 +67,7 @@ private struct EditorCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Divider()
             Button("Find…") { find(.showFindInterface) }.keyboardShortcut("f")
+            Button("Find in Files…") { model.palette = .search }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(model.folder == nil)
             Button("Find and Replace…") { find(.showReplaceInterface) }.keyboardShortcut("f", modifiers: [.command, .option])
             Button("Find Next") { find(.nextMatch) }.keyboardShortcut("g")
             Button("Find Previous") { find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])

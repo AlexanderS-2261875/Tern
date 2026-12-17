@@ -317,10 +317,80 @@ enum SmokeTest {
         model.terminal.send("printf '\\e[31mred\\e[0m \\e[1;34mbold blue\\e[0m \\e[7minverse\\e[0m\\n'; ls -G\r")
         await pause(800)
         await shot("8-terminal", shots)
+
+        // Search in all files finds text by its content.
+        model.open(demo.appending(path: "ingest/load.py"))
+        await pause(300)
+        let seedView = model.active!.editor.textView
+        seedView.setSelectedRange((seedView.string as NSString).range(of: "graph"))
+        model.palette = .search
+        let hits = await model.searchProject("GRAPH")
+        check("search in all files finds lines", hits.contains { $0.subtitle.hasPrefix("ingest/load.py:") && $0.location.line > 0 } && !hits.contains { $0.subtitle.contains(".venv") },
+              hits.map(\.subtitle))
+        await pause(600)
+        await shot("8b-search", shots)
+        model.palette = nil
+        await pause(200)
         model.terminal.send("exit\r")
         for _ in 0..<50 where model.terminal.isRunning { await pause(100) }
         await pause(200)
         check("exit closes the terminal", !model.terminal.isRunning && model.panel == nil)
+
+        // Jumping to a line far down has to bring it into view, also with a panel taking up room.
+        let long = demo.appending(path: "long.py")
+        try? (1...300).map { "line_\($0) = \($0)" }.joined(separator: "\n").write(to: long, atomically: true, encoding: .utf8)
+        model.open(long)
+        await pause(500)
+        func shownLines() -> [Int] {
+            var shown: [Int] = []
+            model.active!.editor.enumerateVisibleLines { line, _, _, _ in shown.append(line) }
+            return shown
+        }
+        for (target, withPanel) in [(250, false), (42, true), (290, true), (3, true)] {
+            model.panel = withPanel ? .output : nil
+            await pause(300)
+            model.go(to: .init(url: long, line: target, column: 1))
+            await pause(300)
+            let shown = shownLines()
+            check("jump to line \(target) shows it", shown.dropFirst().dropLast().contains(target), "\(shown.first ?? 0)-\(shown.last ?? 0)")
+        }
+        // The same into a file that is not open yet: its editor has no size when the jump is asked for.
+        let other = demo.appending(path: "other.py")
+        try? (1...300).map { "other_\($0) = \($0)" }.joined(separator: "\n").write(to: other, atomically: true, encoding: .utf8)
+        model.go(to: .init(url: other, line: 200, column: 1))
+        await pause(800)
+        let opened = shownLines()
+        check("jump into an unopened file shows the line", model.active?.url?.lastPathComponent == "other.py" && opened.dropFirst().dropLast().contains(200),
+              "\(opened.first ?? 0)-\(opened.last ?? 0)")
+        // And into a file that is open in another tab.
+        for target in [20, 280] {
+            model.open(long)
+            await pause(500)
+            model.go(to: .init(url: other, line: target, column: 1))
+            await pause(800)
+            let shown = shownLines()
+            check("jump into a background tab shows line \(target)", model.active?.url?.lastPathComponent == "other.py" && shown.dropFirst().dropLast().contains(target),
+                  "\(shown.first ?? 0)-\(shown.last ?? 0)")
+        }
+        // Through the usages list, into a file in a closed folder, with the terminal open.
+        let nested = demo.appending(path: "web/deep/nested.py")
+        try? FileManager.default.createDirectory(at: nested.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (1...300).map { "nested_\($0) = \($0)" }.joined(separator: "\n").write(to: nested, atomically: true, encoding: .utf8)
+        model.showTerminal()
+        await pause(800)
+        model.palette = .locations("Usages", [.init(url: nested, line: 142, column: 1), .init(url: long, line: 1, column: 1)])
+        await pause(300)
+        model.choose(await model.paletteItems(model.palette!)[0])
+        await pause(800)
+        let viaList = shownLines()
+        check("jump from the usages list shows the line", model.active?.url?.lastPathComponent == "nested.py" && viaList.dropFirst().dropLast().contains(142),
+              "\(viaList.first ?? 0)-\(viaList.last ?? 0)")
+        check("jump puts the line in the middle", abs((viaList.first ?? 0) + (viaList.last ?? 0) - 284) <= 4, "\(viaList.first ?? 0)-\(viaList.last ?? 0)")
+        await shot("9-jump", shots)
+        model.terminal.stop()
+        try? FileManager.default.removeItem(at: nested.deletingLastPathComponent())
+        model.panel = nil
+        for file in [long, other] { try? FileManager.default.removeItem(at: file) }
 
         model.newDocument()
         let scratch = model.active!, view = scratch.editor.textView

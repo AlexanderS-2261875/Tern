@@ -61,6 +61,19 @@ struct EditingTests {
         #expect(lines().isEmpty)
     }
 
+    @Test func projectSearch() {
+        let text = "import os\n\n    DESCRIPTIONS = [\n]\nprint(descriptions, Descriptions)\n"
+        let found = ProjectSearch.matches(of: "descriptions", in: text)
+        #expect(found.map(\.line) == [3, 5])
+        #expect(found.map(\.column) == [5, 7])
+        #expect(found[0].text == "DESCRIPTIONS = [")
+        #expect(ProjectSearch.matches(of: "print", in: text, limit: 0).isEmpty)
+        #expect(ProjectSearch.matches(of: "missing", in: text).isEmpty)
+        #expect(ProjectSearch.matches(of: "]", in: "a]\r\nb]").map(\.line) == [1, 2])
+        #expect(ProjectSearch.text(from: Data([0x50, 0x4B, 0, 1])) == nil)
+        #expect(ProjectSearch.text(from: Data("héllo".utf8)) == "héllo")
+    }
+
     @Test func newlines() {
         #expect(pressReturn("def f():|", .python) == "def f():\n    |")
         #expect(pressReturn("def f():  # why|", .python) == "def f():  # why\n    |")

@@ -595,6 +595,7 @@ private struct PaletteView: View {
     @State private var items: [PaletteItem] = []
     @State private var matches: [PaletteItem] = []
     @State private var index = 0
+    @State private var search: Task<Void, Never>?
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -636,6 +637,7 @@ private struct PaletteView: View {
         .onChange(of: isFocused) { _, focused in if !focused { dismiss() } }
         .onChange(of: query) { update() }
         .task {
+            if palette == .search { return query = model.searchSeed }
             items = await model.paletteItems(palette)
             update()
         }
@@ -658,6 +660,19 @@ private struct PaletteView: View {
     }
 
     private func update() {
+        if palette == .search {
+            // Searching reads the files again for every query, so wait until typing pauses.
+            search?.cancel()
+            search = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                let found = await model.searchProject(query)
+                guard !Task.isCancelled else { return }
+                matches = found
+                index = 0
+            }
+            return
+        }
         index = 0
         guard !query.isEmpty else { return matches = Array(items.prefix(300)) }
         matches = items.compactMap { item in FuzzyMatch.score(query, path: item.search).map { ($0, item) } }

@@ -12,11 +12,12 @@ struct TreeRow: Identifiable, Equatable {
 
 /// A searchable list over the editor.
 enum Palette: Equatable {
-    case files, symbols([LSP.Symbol]), locations(String, [LSP.Location])
+    case files, symbols([LSP.Symbol]), locations(String, [LSP.Location]), search
 
     var title: String {
         switch self {
         case .files: "Open file by name"
+        case .search: "Search in all files"
         case .symbols: "Go to symbol in this file"
         case .locations(let title, _): title
         }
@@ -844,8 +845,40 @@ final class AppModel {
 
     // MARK: Quick open
 
+    /// The selected word or words, to start a search with.
+    var searchSeed: String {
+        guard let view = active?.editor.textView else { return "" }
+        let selected = (view.string as NSString).substring(with: view.selectedRange())
+        return selected.contains("\n") || selected.count > 80 ? "" : selected
+    }
+
+    /// Every line in the project's files that holds the text, unsaved changes included.
+    func searchProject(_ query: String) async -> [PaletteItem] {
+        guard let folder, query.count >= 2 else { return [] }
+        var open: [String: String] = [:]
+        for document in documents { if let url = document.url { open[url.path] = document.editor.text } }
+        let found = await Self.search(for: query, under: folder, open: open)
+        return found.map { path, match in
+            PaletteItem(id: "\(path):\(match.line)", title: match.text, subtitle: "\(path):\(match.line)", icon: .symbol(.word), search: match.text,
+                        location: .init(url: folder.appending(path: path), line: match.line, column: match.column))
+        }
+    }
+
+    @concurrent
+    nonisolated private static func search(for query: String, under folder: URL, open: [String: String]) async -> [(String, ProjectSearch.Match)] {
+        var result: [(String, ProjectSearch.Match)] = []
+        for path in await files(under: folder).sorted() {
+            guard result.count < 300, !Task.isCancelled else { break }
+            let url = folder.appending(path: path)
+            guard let text = open[url.path] ?? (try? Data(contentsOf: url)).flatMap(ProjectSearch.text) else { continue }
+            result += ProjectSearch.matches(of: query, in: text, limit: 300 - result.count).map { (path, $0) }
+        }
+        return result
+    }
+
     func paletteItems(_ palette: Palette) async -> [PaletteItem] {
         switch palette {
+        case .search: return []
         case .files:
             guard let folder else { return [] }
             return await Self.files(under: folder).map { path in

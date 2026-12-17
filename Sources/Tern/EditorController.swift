@@ -369,11 +369,28 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     func select(_ range: NSRange) {
         let location = min(range.location, storage.length)
         textView.setSelectedRange(NSRange(location: location, length: min(range.length, storage.length - location)))
-        // Wait for the pane to have a size when the document was only just opened.
-        DispatchQueue.main.async { [textView] in
-            textView.window?.makeFirstResponder(textView)
-            textView.scrollRangeToVisible(textView.selectedRange())
+        // The pane may not be in the window yet, or still without a size, when its tab was only just chosen.
+        needsReveal = true
+        DispatchQueue.main.async { [weak self] in self?.revealSelection() }
+    }
+
+    private var needsReveal = false
+
+    /// Scrolls to the selection asked for by `select`, once the pane is on screen. The pane calls this when it is laid out.
+    func revealSelection() {
+        guard needsReveal, let window = pane.window, pane.scrollView.contentSize.height > 0 else { return }
+        needsReveal = false
+        window.makeFirstResponder(textView)
+        let range = textView.selectedRange()
+        let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let target = layoutManager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
+        let visible = textView.visibleRect
+        if target.minY < visible.minY || target.maxY > visible.maxY {
+            // A line that was out of sight lands in the middle, not on the edge.
+            let top = min(target.midY - visible.height / 2, textView.frame.height - visible.height)
+            textView.scroll(NSPoint(x: visible.minX, y: max(0, top)))
         }
+        textView.scrollRangeToVisible(range)
     }
 
     // MARK: For the assistant

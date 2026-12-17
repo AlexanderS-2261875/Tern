@@ -45,6 +45,8 @@ Neither runs the code in the opened folder; pressing Run does.
 | Rename everywhere | ⇧⌘R |
 | Format file | ⌥⌘L |
 
+⇧⌘F searches all files of the opened folder for a text, upper and lower case alike, and ⌘P opens a file by name.
+
 ## Terminal
 
 ⌘T opens a terminal under the editor, next to the program's output, and gives it the keyboard; ⌘T again hides it.

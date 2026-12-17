@@ -302,5 +302,7 @@ final class EditorPane: NSView {
         super.layout()
         gutter.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height)
         scrollView.frame = NSRect(x: gutterWidth, y: 0, width: max(0, bounds.width - gutterWidth), height: bounds.height)
+        // A jump asked for before the pane had its place is carried out now.
+        DispatchQueue.main.async { [weak self] in self?.gutter.editor?.revealSelection() }
     }
 }
