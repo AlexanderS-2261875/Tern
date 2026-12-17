@@ -1,0 +1,357 @@
+#if DEBUG
+import AppKit
+import TernCore
+
+/// Drives the real app and saves pictures of its window. Only in debug builds:
+/// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
+enum SmokeTest {
+    static func startIfRequested(_ model: AppModel) {
+        let variables = ProcessInfo.processInfo.environment
+        guard let demo = variables["TERN_SMOKE"], let shots = variables["TERN_SHOTS"] else { return }
+        Task {
+            await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            exit(0)
+        }
+    }
+
+    private static func pause(_ milliseconds: Int) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+
+    private static func shot(_ name: String, _ folder: URL) async {
+        await pause(500)
+        guard let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView?.superview,
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return print("NO WINDOW") }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        // Floating panels are windows of their own, so draw them on top.
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        for panel in view.window?.childWindows ?? [] where panel.isVisible {
+            guard let content = panel.contentView, let picture = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { continue }
+            content.cacheDisplay(in: content.bounds, to: picture)
+            print("     panel corner alpha \(picture.colorAt(x: 0, y: 0)?.alphaComponent ?? -1), window opaque \(panel.isOpaque)")
+            picture.draw(in: panel.frame.offsetBy(dx: -view.window!.frame.minX, dy: -view.window!.frame.minY))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
+    }
+
+    private static func check(_ what: String, _ passed: Bool, _ detail: Any = "") {
+        print(passed ? "ok   \(what)" : "FAIL \(what) \(detail)")
+    }
+
+    private static func waitForRun(_ model: AppModel) async {
+        await pause(100)
+        while model.runner.isRunning { await pause(50) }
+        await pause(200)
+    }
+
+    /// Everything that needs the language server.
+    private static func runPython(_ model: AppModel, demo: URL, shots: URL) async {
+        let folder = demo.appending(path: "ingest")
+        func write(_ name: String, _ text: String) -> URL {
+            let url = folder.appending(path: name)
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        let helper = write("helper.py", "def greet(name: str, times: int = 1) -> str:\n    \"\"\"Say hello.\"\"\"\n    return f\"Hello {name!r:>{times}} {name.upper()}\" * times\n")
+        let main = write("main.py", "from helper import greet\n\nprint(greet(\"Ada\"))\nprint(greet(\"Bob\", 2))\n")
+        model.open(helper)
+        model.open(main)
+        let document = model.active!, editor = document.editor, view = editor.textView
+        for _ in 0..<100 where document.server?.state != .ready { await pause(100) }
+        check("new tab has the keyboard", view.window?.firstResponder === view, view.window?.firstResponder as Any)
+        check("language server starts", document.server?.state == .ready)
+        await pause(700)
+        check("clean file has no problems", document.problems.isEmpty, document.problems)
+        func type(_ text: String) async {
+            for character in text {
+                if character == "\n" { view.insertNewline(nil) } else { view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+                await pause(30)
+            }
+            await pause(250)
+        }
+        func press(_ code: UInt16, _ characters: String) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: view.window!.windowNumber, context: nil,
+                                         characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+            view.keyDown(with: event)
+        }
+        func labels() -> [String] { editor.assist.shownCompletions.map(\.label) }
+
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        await type("text = \"a\"\ntext.spl")
+        check("no warning while the list is open", document.problems.isEmpty, document.problems)
+        check("members complete while typing", labels().first == "split", labels().prefix(5))
+        await shot("a-completion", shots)
+        press(48, "\t")
+        await pause(400)
+        check("tab accepts and adds a call", view.string.hasSuffix("text.split()"), view.string.suffix(30))
+        check("argument hint appears", !editor.assist.panels.isEmpty)
+        await shot("b-signature", shots)
+        await type(")")
+        press(36, "\r")
+        await type("gre")
+        check("own functions complete", labels().first == "greet", labels().prefix(5))
+        press(53, "\u{1B}")
+        check("escape closes the list", !editor.assist.isCompleting)
+        await type("\nPurePa")
+        let offered = editor.assist.shownCompletions.first { $0.label == "PurePath" }
+        check("offers automatic imports", offered?.source == "pathlib", labels().prefix(5))
+        if editor.assist.shownCompletions.first?.label == "PurePath" {
+            press(36, "\r")
+            await pause(200)
+            check("import is added", view.string.contains("from pathlib import PurePath") && view.string.hasSuffix("\nPurePath"), view.string)
+        }
+        await type("\nx: int = \"no\"\nprint(f\"{gre")
+        check("completes inside f-strings", labels().first == "greet", labels().prefix(5))
+        press(53, "\u{1B}")
+        await type("et(text)}\")")
+        await pause(1200)
+        check("type errors are reported", document.problems.contains { $0.severity == .warning && $0.message.contains("int") }, document.problems)
+        await type(" # gre")
+        check("stays quiet in comments", !editor.assist.isCompleting)
+
+        let call = (view.string as NSString).range(of: "greet(\"Ada").location
+        view.setSelectedRange(NSRange(location: call + 2, length: 0))
+        await pause(500)
+        await editor.assist.showHover(at: call + 2)
+        check("hover explains", !editor.assist.panels.isEmpty)
+        await shot("c-hover", shots)
+        editor.assist.dismiss()
+
+        // Command and right click, as a real event at the function's place on screen.
+        let glyphs = view.layoutManager!.glyphRange(forCharacterRange: NSRange(location: call + 2, length: 1), actualCharacterRange: nil)
+        var point = view.layoutManager!.boundingRect(forGlyphRange: glyphs, in: view.textContainer!)
+        point = point.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+        let click = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: point.midX, y: point.midY), to: nil), modifierFlags: .command, timestamp: 0,
+                                       windowNumber: view.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        view.rightMouseDown(with: click)
+        await pause(500)
+        if case .locations(_, let found)? = model.palette {
+            check("command right click lists usages", found.count >= 3, found)
+            let items = await model.paletteItems(model.palette!)
+            await shot("d-usages", shots)
+            if let second = items.first(where: { $0.title.contains("Bob") }) {
+                model.choose(second)
+                await pause(200)
+                check("choosing a usage jumps there", document.line == found[items.firstIndex { $0.id == second.id }!].line, document.line)
+            } else { check("usages show their line", false, items.map(\.title)) }
+        } else { check("command right click lists usages", false) }
+
+        model.goBack()
+        await pause(200)
+        check("go back returns", NSLocationInRange(view.selectedRange().location, NSRange(location: call, length: 6)), view.selectedRange())
+        model.goToDefinition()
+        await pause(500)
+        check("definition opens the other file", model.active?.name == "helper.py" && model.active?.line == 1, model.active?.name ?? "")
+        await pause(700)
+        await shot("e-fstring", shots)
+        model.showSymbols()
+        await pause(400)
+        if case .symbols(let symbols)? = model.palette { check("lists symbols", symbols.first?.name == "greet", symbols) } else { check("lists symbols", false) }
+        model.palette = nil
+        model.active!.editor.goTo(line: 1, column: 6)
+        await pause(100)
+        await model.renameSymbol(to: "welcome")
+        check("rename changes both files", view.string.contains("import welcome") && !view.string.contains("greet(\"") && model.active!.editor.text.contains("def welcome"), view.string)
+        let other = model.active!
+        other.editor.textView.undoManager?.undo()
+        check("rename can be undone", other.editor.text.contains("def greet"))
+
+        model.newDocument()
+        model.active!.editor.textView.insertText("x = {  'a':1 }", replacementRange: NSRange(location: 0, length: 0))
+        model.format()
+        for _ in 0..<40 where !model.active!.editor.text.contains("\"a\": 1") { await pause(100) }
+        check("formats with ruff", model.active!.editor.text == "x = {\"a\": 1}\n", model.active!.editor.text)
+
+        let script = write("script.py", "# /// script\n# dependencies = [\"six\"]\n# ///\nimport six\n\nsix.\n")
+        model.open(script)
+        await pause(1500)
+        let scripted = model.active!
+        check("script choice", model.currentChoice == .script)
+        model.sync()
+        await waitForRun(model)
+        await pause(2000)
+        check("script environment is found", model.environment(for: scripted) != nil)
+        scripted.editor.goTo(line: 6, column: 5)
+        await pause(200)
+        scripted.editor.assist.complete()
+        await pause(500)
+        let names = scripted.editor.assist.shownCompletions.map(\.label)
+        check("script packages complete", names.contains("PY3"), names.prefix(5))
+        scripted.editor.assist.dismiss()
+        model.showsOutput = false
+        for name in ["helper.py", "main.py", "script.py"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+    }
+
+    private static func run(_ model: AppModel, demo: URL, shots: URL) async {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(1500)
+        model.open(demo)
+        await pause(1500)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await shot("0-welcome", shots)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await runPython(model, demo: demo, shots: shots)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        check("finds both environments", model.environments.map(\.name) == ["api", "ingest"], model.environments)
+
+        model.open(demo.appending(path: "ingest/load.py"))
+        model.setExpanded(demo.appending(path: "ingest"), true)
+        model.setExpanded(demo.appending(path: "knowledge"), true)
+        await pause(1500)
+        let load = model.active!
+        check("load.py uses ingest", model.currentChoice.environment?.name == "ingest" && model.currentChoice.environment?.minorVersion == "3.13", model.currentChoice)
+        check("missing import is reported", load.problems.map(\.fix) == [.addPackage("rdflib")], load.problems)
+        await shot("1-python", shots)
+
+        model.open(demo.appending(path: "api/server.py"))
+        let server = model.active!
+        check("server.py switches to api", model.currentChoice.environment?.name == "api" && model.currentChoice.environment?.minorVersion == "3.14", model.currentChoice)
+        await pause(800)
+        model.run()
+        await pause(1500)
+        model.runner.send("Ada")
+        await waitForRun(model)
+        let output = (model.runner.output.scrollView.documentView as! NSTextView)
+        check("runs with input on 3.14", output.string.contains("Hi Ada from 3.14"), output.string)
+        var links = 0
+        output.textStorage!.enumerateAttribute(.link, in: NSRange(location: 0, length: output.textStorage!.length)) { value, _, _ in links += value == nil ? 0 : 1 }
+        check("traceback is clickable", links == 1, links)
+        await shot("2-run", shots)
+
+        model.selectEnvironment(model.environments.first { $0.name == "ingest" })
+        check("manual choice applies", !model.isAutomatic && model.currentChoice.environment?.name == "ingest")
+        model.activate(load)
+        check("other project stays automatic", model.isAutomatic && model.currentChoice.environment?.name == "ingest")
+        model.activate(server)
+        model.selectEnvironment(nil)
+        check("back to automatic", model.isAutomatic && model.currentChoice.environment?.name == "api")
+
+        model.activate(load)
+        if let other = model.interpreters.first(where: { $0.minorVersion == "3.14" }) {
+            model.usePython(other)
+            await waitForRun(model)
+            check("changes the project's Python", load.choice.environment?.minorVersion == "3.14", output.string)
+        }
+        model.submit(.addPackage("rdflib"), "rdflib")
+        await waitForRun(model)
+        await pause(1500)
+        check("adding the package clears the warning", load.problems.isEmpty, "\(load.problems) \(output.string)")
+        let importing = load.editor
+        importing.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        importing.textView.insertText("import rdfl\n", replacementRange: NSRange(location: 0, length: 0))
+        importing.textView.setSelectedRange(NSRange(location: 11, length: 0))
+        importing.assist.complete()
+        await pause(600)
+        check("new package completes on import", importing.assist.shownCompletions.first?.label == "rdflib", importing.assist.shownCompletions.map(\.label).prefix(5))
+        importing.assist.dismiss()
+        importing.textView.undoManager?.undo()
+
+        let loop = demo.appending(path: "ingest/loop.py")
+        try? "while True: print('x' * 80)\n".write(to: loop, atomically: true, encoding: .utf8)
+        model.open(loop)
+        model.run()
+        await pause(2000)
+        let before = ContinuousClock.now
+        await pause(50)
+        print("     main thread wait during endless output: \(ContinuousClock.now - before)")
+        model.runner.stop()
+        await waitForRun(model)
+        check("stops an endless program", output.string.contains("Stopped after"), output.string.suffix(200))
+        model.close(model.active!)
+
+        var shortcuts: [String: [String]] = [:]
+        func collect(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu { collect(submenu) }
+                if !item.keyEquivalent.isEmpty { shortcuts["\(item.keyEquivalentModifierMask.rawValue) \(item.keyEquivalent)", default: []].append(item.title) }
+            }
+        }
+        NSApp.mainMenu.map(collect)
+        let clashes = shortcuts.values.filter { $0.count > 1 }
+        check("no clashing shortcuts", clashes.isEmpty, clashes)
+        print("     menus:", NSApp.mainMenu!.items.map { "\($0.title): \($0.submenu!.items.map(\.title).filter { !$0.isEmpty })" }.joined(separator: "\n            "))
+
+        model.open(demo.appending(path: "knowledge/people.ttl"))
+        await pause(800)
+        let turtle = model.active!
+        check("skos is undeclared", turtle.problems.count == 1 && turtle.problems[0].message.contains("skos:"), turtle.problems)
+        await shot("3-turtle", shots)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await shot("4-turtle-dark", shots)
+        if let fix = turtle.problems.first?.fix { model.apply(fix, in: turtle) }
+        await pause(900)
+        check("declaring skos fixes it", turtle.problems.isEmpty, turtle.problems)
+        check("edit marks it unsaved", turtle.isDirty)
+        turtle.editor.textView.undoManager?.undo()
+        await pause(100)
+        check("undo restores the file", !turtle.isDirty)
+
+        model.showsOutput = false
+        model.open(demo.appending(path: "web/index.html"))
+        await shot("5-html-dark", shots)
+        model.palette = .files
+        await pause(600)
+        await shot("6-quickopen", shots)
+        let names = await AppModel.files(under: demo)
+        check("quick open lists relative paths", names.contains("web/index.html") && !names.contains { $0.contains(".venv") }, names)
+        model.palette = nil
+        model.prompt = .addPackage("")
+        await pause(600)
+        await shot("6b-prompt", shots)
+        model.prompt = nil
+        NSApp.appearance = NSAppearance(named: .aqua)
+        model.prompt = .goToLine
+        await pause(600)
+        await shot("6c-prompt-light", shots)
+        model.prompt = nil
+
+        model.toggleTerminal()
+        for _ in 0..<50 where !model.terminal.isRunning { await pause(100) }
+        await pause(1500)
+        model.terminal.send("echo tern-$((6*7)) && tty\r")
+        for _ in 0..<50 where !model.terminal.screen.visibleText.contains("tern-42") { await pause(100) }
+        let shown = model.terminal.screen.visibleText
+        check("terminal runs commands in its own tty", shown.contains("tern-42") && shown.contains("/dev/ttys"), shown)
+        check("terminal has job control", !shown.contains("job control") && !shown.contains("tty pgrp"), shown)
+        check("terminal has the keyboard", model.terminal.view.window?.firstResponder === model.terminal.view)
+        model.terminal.send("printf '\\e[31mred\\e[0m \\e[1;34mbold blue\\e[0m \\e[7minverse\\e[0m\\n'; ls -G\r")
+        await pause(800)
+        await shot("8-terminal", shots)
+        model.terminal.send("exit\r")
+        for _ in 0..<50 where model.terminal.isRunning { await pause(100) }
+        await pause(200)
+        check("exit closes the terminal", !model.terminal.isRunning && model.panel == nil)
+
+        model.newDocument()
+        let scratch = model.active!, view = scratch.editor.textView
+        func type(_ text: String) {
+            for character in text {
+                if character == "\n" { view.insertNewline(nil) } else { view.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            }
+        }
+        type("def f(a):\nreturn f\"x\" + str([1])\n")
+        check("typing closes and indents", scratch.editor.text == "def f(a):\n    return f\"x\" + str([1])\n", scratch.editor.text.debugDescription)
+        type("\"\"\"doc\"\"\"")
+        check("triple quotes", scratch.editor.text.hasSuffix("\n\"\"\"doc\"\"\""), scratch.editor.text.debugDescription)
+        type(" # don't")
+        check("apostrophes in words", scratch.editor.text.hasSuffix("# don't"), scratch.editor.text.debugDescription)
+
+        // A large graph must stay responsive.
+        let big = demo.appending(path: "big.ttl")
+        var text = "@prefix ex: <http://example.org/> .\n"
+        for i in 0..<60_000 { text += "ex:s\(i) a ex:Thing ; ex:value \(i) ; ex:label \"Item \(i)\"@en .\n" }
+        try? text.write(to: big, atomically: true, encoding: .utf8)
+        let clock = ContinuousClock()
+        print("     big file: \(text.utf8.count / 1000) kB, open \(clock.measure { model.open(big) })")
+        await pause(3000)
+        let bigView = model.active!.editor.textView
+        print("     big file: go to end \(clock.measure { model.active!.editor.goTo(line: 59_000) })")
+        await pause(500)
+        print("     big file: keystroke \(clock.measure { bigView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0)) })")
+        await pause(5000)
+        check("big file reports the error", model.active!.problems.count == 1, model.active!.problems.count)
+        await shot("7-big", shots)
+        try? FileManager.default.removeItem(at: big)
+    }
+}
+#endif

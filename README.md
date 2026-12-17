@@ -1,0 +1,67 @@
+<p align="center"><img src="Support/icon.png" width="128" height="128" alt="Tern icon"></p>
+
+# Tern
+
+A small native macOS code editor for Python, web and RDF work. Swift, AppKit and SwiftUI, with no dependencies.
+
+## Install
+
+Download `Tern.zip` from the [latest release](../../releases/latest), unzip it and drag `Tern.app` to Applications.
+It needs macOS 15 or later on Apple silicon. The app is not notarized, so the first time macOS will refuse to open
+it: allow it under System Settings › Privacy & Security › Open Anyway.
+
+## Build
+
+```bash
+./build.sh
+```
+
+This makes `Tern.app`; drag it to Applications to install it. Run the tests with `swift test`.
+
+## Python and uv
+
+Each Python file gets its environment the way uv would choose it:
+
+1. Inline script metadata (`# /// script`): uv runs the file in its own environment.
+2. An environment you picked by hand for that project, until you choose Automatic again.
+3. The nearest `pyproject.toml` with a `[project]` table. Workspace members use the workspace root's `.venv`.
+4. The nearest `.venv`, `venv` or `env` in a parent folder.
+
+Switching tabs switches environments. ⌘R saves and runs with `uv run`, or with the environment's own Python outside a project.
+
+Completion, checks and navigation come from [ty](https://docs.astral.sh/ty/), started with `uv tool run ty server`, one
+per project and environment. Formatting uses Ruff the same way. uv downloads both the first time they are needed.
+If ty cannot start, Tern falls back to checking syntax and imports with an installed Python.
+
+Neither runs the code in the opened folder; pressing Run does.
+
+| Action | Keys |
+| --- | --- |
+| Complete | as you type, or ⌃Space; Return or Tab accepts |
+| Go to definition | ⌘-click or ⌘B |
+| List usages | ⌘-right-click or ⇧⌘B |
+| Go back | ⌥⌘← |
+| Go to symbol in file | ⇧⌘O |
+| Rename everywhere | ⇧⌘R |
+| Format file | ⌥⌘L |
+
+## Terminal
+
+⌘T opens a terminal under the editor, next to the program's output, and gives it the keyboard; ⌘T again hides it.
+It runs your login shell in the project folder and keeps running while hidden. Typing `exit` closes it.
+It handles colors, the prompt, and full-screen programs such as `less` and `vim`; mouse reporting is not supported.
+
+## RDF
+
+Turtle, TriG, N-Triples and N-Quads have a full syntax check, undeclared prefixes included, and common
+prefixes can be declared with one click. SPARQL is checked for undeclared prefixes only. RDF/XML and JSON-LD
+are checked as XML and JSON.
+
+## Code
+
+- `Sources/TernCore`: highlighting, checks, uv discovery and editing rules. No UI, fully testable.
+- `Sources/Tern`: the app. `AppModel` holds the state, `EditorController` runs one text view, `Assist` shows
+  completion and hints, `LanguageServer` talks to ty.
+- `Sources/Tern/SmokeTest.swift`: debug builds only; drives the real app and saves screenshots.
+
+To add a language, add a case to `Language` and a grammar to `Highlighter.swift`.

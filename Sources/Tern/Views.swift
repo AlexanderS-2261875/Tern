@@ -1,0 +1,835 @@
+import AppKit
+import SwiftUI
+import TernCore
+
+struct ContentView: View {
+    @Bindable var model: AppModel
+    @State private var outputHeight: CGFloat = 200
+    @State private var columns = NavigationSplitViewVisibility.automatic
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            Sidebar(model: model)
+                .navigationSplitViewColumnWidth(min: 170, ideal: 232, max: 420)
+        } detail: {
+            VStack(spacing: 0) {
+                // Without the sidebar, the window buttons sit where the first tab would.
+                TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
+                if let document = model.active {
+                    EditorHost(pane: document.editor.pane)
+                } else {
+                    Welcome(model: model)
+                }
+                if let panel = model.panel {
+                    BottomPanel(model: model, panel: panel, height: $outputHeight)
+                }
+                if let document = model.active {
+                    StatusBar(model: model, document: document)
+                }
+            }
+            .background(Paint.background)
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .navigationTitle(model.folder?.lastPathComponent ?? "Tern")
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .tint(Paint.accent)
+        .overlay(alignment: .top) {
+            Group {
+                if let palette = model.palette {
+                    PaletteView(model: model, palette: palette).id(palette.title)
+                } else if let prompt = model.prompt {
+                    PromptView(model: model, prompt: prompt).id(prompt.id)
+                }
+            }
+            .padding(.top, 20)
+        }
+        .background(WindowSetup())
+    }
+}
+
+/// Tabs and the run controls share the row of the window buttons.
+private struct TopBar: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if model.documents.isEmpty { Spacer() } else { TabStrip(model: model) }
+            if model.showsEnvironment { EnvironmentMenu(model: model) }
+            if model.runner.isRunning {
+                BarButton(title: "Stop", symbol: "stop.fill", isProminent: true) { model.runner.stop() }.help("Stop (⌘.)")
+            } else {
+                BarButton(title: "Run", symbol: "play.fill", isProminent: model.canRun) { model.run() }
+                    .disabled(!model.canRun)
+                    .help("Run the current file (⌘R)")
+            }
+            BarButton(title: "Panel", symbol: "rectangle.bottomthird.inset.filled", isOn: model.panel != nil) {
+                if model.panel == nil { model.panel = .output } else { model.hidePanel() }
+            }
+            .help("Show or hide the output (⌘J) and the terminal (⌘T)")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 52)
+    }
+}
+
+private struct BarButton: View {
+    let title: String
+    let symbol: String
+    var isProminent = false
+    var isOn = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: isProminent || !isEnabled ? 11 : 13))
+                .foregroundStyle(isProminent ? Paint.onAccent : isEnabled ? Paint.secondary : Paint.tertiary)
+                .frame(width: 28, height: 28)
+                .background(background, in: .rect(cornerRadius: 8))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(title)
+    }
+
+    private var background: Color {
+        if isProminent { return Paint.accent.opacity(isHovered ? 0.85 : 1) }
+        return isOn || isHovered || !isEnabled ? Paint.hover : .clear
+    }
+}
+
+/// Makes the close button quit, so unsaved files are always asked about first.
+private struct WindowSetup: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let button = window?.standardWindowButton(.closeButton) else { return }
+            button.target = NSApp
+            button.action = #selector(NSApplication.terminate(_:))
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
+/// Shows the pane of the active document. Each document keeps its own, with its scroll position and undo.
+private struct EditorHost: NSViewRepresentable {
+    let pane: EditorPane
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ host: NSView, context: Context) {
+        guard pane.superview !== host else { return }
+        host.subviews.forEach { $0.removeFromSuperview() }
+        pane.frame = host.bounds
+        pane.autoresizingMask = [.width, .height]
+        host.addSubview(pane)
+    }
+}
+
+// MARK: Sidebar
+
+private struct Sidebar: View {
+    let model: AppModel
+    @State private var selection: String?
+
+    var body: some View {
+        List(selection: $selection) {
+            if let folder = model.folder {
+                Section(folder.lastPathComponent) {
+                    ForEach(model.rows) { row in
+                        FileRow(row: row, isSelected: row.id == selection)
+                            .contentShape(.rect)
+                            .simultaneousGesture(TapGesture().onEnded { model.activateRow(row) })
+                            .contextMenu { menu(for: row) }
+                            .listRowSeparator(.hidden)
+                    }
+                }
+                .collapsible(false)
+            }
+        }
+        .listStyle(.sidebar)
+        .onKeyPress(.return) {
+            guard let row = selected else { return .ignored }
+            model.activateRow(row)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) { expand(true) }
+        .onKeyPress(.leftArrow) { expand(false) }
+        .onChange(of: model.active?.url) { _, url in if let url { selection = url.path } }
+        .overlay {
+            if model.folder == nil {
+                Button("Open Folder…") { model.openPanel() }
+            }
+        }
+        .contextMenu {
+            if let folder = model.folder {
+                Button("New File…") { model.prompt = .newFile(folder) }
+                Button("New Folder…") { model.prompt = .newFolder(folder) }
+            }
+        }
+    }
+
+    private var selected: TreeRow? { model.rows.first { $0.id == selection } }
+
+    private func expand(_ value: Bool) -> KeyPress.Result {
+        guard let row = selected, row.isFolder, row.isExpanded != value else { return .ignored }
+        model.setExpanded(row.url, value)
+        return .handled
+    }
+
+    @ViewBuilder
+    private func menu(for row: TreeRow) -> some View {
+        let parent = row.isFolder ? row.url : row.url.deletingLastPathComponent()
+        Button("New File…") { model.prompt = .newFile(parent) }
+        Button("New Folder…") { model.prompt = .newFolder(parent) }
+        Divider()
+        Button("Rename…") { model.prompt = .rename(row.url) }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([row.url]) }
+        Button("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(row.url.path, forType: .string)
+        }
+        Divider()
+        Button("Move to Trash", role: .destructive) { model.trash(row.url) }
+    }
+}
+
+private struct FileRow: View {
+    let row: TreeRow
+    var isSelected = false
+
+    private var isDimmed: Bool { row.url.lastPathComponent.hasPrefix(".") || row.url.lastPathComponent == "node_modules" }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Paint.tertiary)
+                .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                .opacity(row.isFolder ? 1 : 0)
+                .frame(width: 10)
+            FileIcon(name: row.url.lastPathComponent, isFolder: row.isFolder, tint: isSelected ? Paint.accent : Paint.secondary)
+            Text(row.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+        }
+        .opacity(isDimmed ? 0.55 : 1)
+        .padding(.leading, CGFloat(row.depth) * 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct FileIcon: View {
+    let name: String
+    var isFolder = false
+    /// One quiet color for every kind of file; the symbol tells them apart.
+    var tint = Paint.secondary
+
+    var body: some View {
+        Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
+    }
+
+    private var language: Language { .detect(filename: name, content: "") }
+
+    private var symbol: String {
+        if isFolder { return "folder" }
+        return switch language {
+        case .python: "chevron.left.forwardslash.chevron.right"
+        case .javascript, .typescript, .json: "curlybraces"
+        case .html, .css: "globe"
+        case .turtle, .trig, .ntriples, .notation3, .xml: "point.3.connected.trianglepath.dotted"
+        case .sparql: "magnifyingglass"
+        case .markdown: "text.alignleft"
+        case .yaml, .toml: "gearshape"
+        case .shell: "terminal"
+        case .plain: "doc"
+        }
+    }
+}
+
+// MARK: Tabs
+
+private struct TabStrip: View {
+    let model: AppModel
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(model.documents) { document in
+                        Tab(document: document, isActive: document === model.active) {
+                            model.activate(document)
+                        } close: {
+                            model.close(document)
+                        }
+                        .id(document.id)
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+            .onChange(of: model.active?.id) { _, id in if let id { proxy.scrollTo(id) } }
+        }
+        .frame(height: 28)
+    }
+
+    private struct Tab: View {
+        let document: Document
+        let isActive: Bool
+        let select: () -> Void
+        let close: () -> Void
+        @State private var isHovered = false
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Button(action: select) {
+                    HStack(spacing: 6) {
+                        FileIcon(name: document.name).font(.system(size: 11))
+                        Text(document.name).font(.system(size: 12)).foregroundStyle(isActive ? Paint.text : Paint.secondary)
+                    }
+                    .padding(.leading, 10)
+                    .frame(height: 28)
+                    .contentShape(.rect)
+                }
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+                Button(action: close) {
+                    Image(systemName: document.isDirty && !isHovered ? "circle.fill" : "xmark")
+                        .font(.system(size: document.isDirty && !isHovered ? 7 : 8, weight: .bold))
+                        .frame(width: 16, height: 28)
+                        .contentShape(.rect)
+                }
+                .foregroundStyle(document.isDirty ? Paint.secondary : Paint.tertiary)
+                .opacity(isHovered || isActive || document.isDirty ? 1 : 0)
+                .accessibilityLabel(document.isDirty ? "Close \(document.name), unsaved" : "Close \(document.name)")
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 6)
+            .background(isActive ? Paint.hover : isHovered ? Paint.hover.opacity(0.6) : .clear, in: .rect(cornerRadius: 7))
+            .onHover { isHovered = $0 }
+            .help(document.url?.path ?? "Not saved yet")
+        }
+    }
+}
+
+// MARK: Environment
+
+private struct EnvironmentMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        Menu {
+            Button { model.selectEnvironment(nil) } label: {
+                if model.isAutomatic { Label("Automatic", systemImage: "checkmark") } else { Text("Automatic") }
+            }
+            if !model.environments.isEmpty {
+                Section("Environments") {
+                    ForEach(model.environments) { environment in
+                        Button { model.selectEnvironment(environment) } label: {
+                            let title = "\(environment.name) · \(environment.version) — \(model.displayPath(environment.root))"
+                            if !model.isAutomatic, model.currentChoice.environment == environment {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                }
+            }
+            Button("Choose Other…") { model.chooseEnvironment() }
+            Divider()
+            if case .project = model.currentChoice {
+                Button("Sync Project") { model.sync() }
+            }
+            if model.currentChoice == .script {
+                Button("Prepare Script Environment") { model.sync() }
+            }
+            Button("Add Package…") { model.prompt = .addPackage("") }
+                .disabled(model.currentChoice == .none)
+            if let title = versionMenuTitle, !model.interpreters.isEmpty {
+                Menu(title) {
+                    ForEach(model.interpreters) { interpreter in
+                        Button("Python \(interpreter.version)") { model.usePython(interpreter) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 11))
+                Text(title).font(.system(size: 12)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Paint.tertiary)
+            }
+            .foregroundStyle(Paint.secondary)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Paint.border) }
+        .disabled(model.runner.isRunning || (model.folder == nil && model.active?.language != .python))
+        .help(help)
+    }
+
+    private var scriptEnvironment: PythonEnvironment? { model.active.flatMap(model.environment(for:)) }
+
+    private var versionMenuTitle: String? {
+        switch model.currentChoice {
+        case .project: "Change Python Version"
+        case .none: "Create Environment"
+        case .script, .manual, .folder: nil
+        }
+    }
+
+    private var title: String {
+        switch model.currentChoice {
+        case .script: scriptEnvironment.map { "Script · \($0.version)" } ?? "Script · not prepared"
+        case .project(let project, nil): "\(project.name) · not synced"
+        case .project(let project, let environment?): "\(project.name) · \(environment.version)"
+        case .manual(let environment), .folder(let environment): "\(environment.name) · \(environment.version)"
+        case .none: "No environment"
+        }
+    }
+
+    private var symbol: String {
+        switch model.currentChoice {
+        case .project(_, nil), .none: "shippingbox"
+        case .script where scriptEnvironment == nil: "shippingbox"
+        default: "shippingbox.fill"
+        }
+    }
+
+    private var help: String {
+        switch model.currentChoice {
+        case .script: "This script lists its own dependencies. uv gives it its own environment when you run or prepare it"
+        case .project(_, nil): "uv creates the environment on the first run or sync"
+        case .manual(let environment): "Chosen by hand: \(environment.root.path)"
+        case .project(_, let environment?), .folder(let environment): "Chosen automatically: \(environment.root.path)"
+        case .none: "No Python environment found for this file"
+        }
+    }
+}
+
+// MARK: Status bar
+
+private struct StatusBar: View {
+    let model: AppModel
+    let document: Document
+    @State private var showsProblems = false
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if let first = document.problems.first {
+                Button { showsProblems.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: first.severity.symbol).foregroundStyle(first.severity.color)
+                        Text(document.problems.count == 1 ? first.message : "\(document.problems.count) problems").lineLimit(1)
+                    }
+                }
+                .popover(isPresented: $showsProblems, arrowEdge: .top) { ProblemList(model: model, document: document) }
+            } else {
+                Label("No problems", systemImage: "checkmark.circle").labelStyle(.titleAndIcon).foregroundStyle(Paint.tertiary)
+            }
+            if document.language == .python, model.python.isStarting {
+                Text("Starting Python support…")
+            } else if document.language == .python, model.python.hasFailed {
+                Button("Python support is unavailable. Try again") {
+                    model.python.retry()
+                    model.scheduleCheck(document, delay: .zero)
+                }
+                .help("uv could not start the ty language server. The first time, it needs the internet")
+            }
+            Spacer()
+            Button("Ln \(document.line), Col \(document.column)") { model.prompt = .goToLine }
+                .monospacedDigit()
+                .help("Go to line (⌘L)")
+            Menu(document.language.displayName) {
+                ForEach(Language.allCases) { language in
+                    Button(language.displayName) { model.setLanguage(language, for: document) }
+                }
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11))
+        .foregroundStyle(Paint.secondary)
+        .padding(.horizontal, 16)
+        .frame(height: 30)
+    }
+}
+
+private struct ProblemList: View {
+    let model: AppModel
+    let document: Document
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(document.problems) { problem in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: problem.severity.symbol).font(.system(size: 11)).foregroundStyle(problem.severity.color)
+                        Button(problem.message) { document.editor.select(problem.range) }
+                            .buttonStyle(.plain)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 12)
+                        if let fix = problem.fix {
+                            Button { model.apply(fix, in: document) } label: {
+                                Text(title(of: fix)).font(.system(size: 11)).padding(.horizontal, 9).frame(height: 24)
+                                    .background(Paint.hover, in: .rect(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .font(.system(size: 12))
+            .padding(14)
+        }
+        .frame(width: 400)
+        .frame(maxHeight: 280)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func title(of fix: Problem.Fix) -> String {
+        switch fix {
+        case .declarePrefix(let name, _): "Declare \(name):"
+        case .addPackage: "Add Package…"
+        }
+    }
+}
+
+// MARK: Output
+
+/// The program's output and the terminal share the space under the editor.
+private struct BottomPanel: View {
+    let model: AppModel
+    let panel: AppModel.Panel
+    @Binding var height: CGFloat
+    @State private var dragStart: CGFloat?
+    @State private var input = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Paint.border.frame(height: 1)
+                .overlay {
+                    Color.clear.frame(height: 9).contentShape(.rect)
+                        .pointerStyle(.rowResize)
+                        .gesture(DragGesture(coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = dragStart ?? height
+                                dragStart = start
+                                height = min(700, max(90, start - value.translation.height))
+                            }
+                            .onEnded { _ in dragStart = nil })
+                }
+            HStack(spacing: 4) {
+                tab(model.runner.title.isEmpty ? "Output" : model.runner.title, .output)
+                tab("Terminal", .terminal)
+                if model.runner.isRunning { ProgressView().controlSize(.mini).padding(.leading, 4) }
+                Spacer()
+                if panel == .output { Button("Clear", systemImage: "trash") { model.runner.output.clear() }.padding(.trailing, 4) }
+                Button("Hide", systemImage: "xmark") { model.hidePanel() }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.system(size: 11))
+            .foregroundStyle(Paint.secondary)
+            .padding(.leading, 8)
+            .padding(.trailing, 14)
+            .frame(height: 34)
+            if panel == .terminal {
+                Host(view: model.terminal.view).onAppear { model.startTerminal() }
+            } else {
+                Host(view: model.runner.output.scrollView)
+            }
+            if panel == .output, model.runner.isRunning {
+                TextField("Type input for the program, then press Return", text: $input)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.horizontal, 16)
+                    .frame(height: 30)
+                    .onSubmit {
+                        model.runner.send(input)
+                        input = ""
+                    }
+            }
+        }
+        .frame(height: height)
+    }
+
+    private func tab(_ title: String, _ kind: AppModel.Panel) -> some View {
+        Button {
+            if kind == .terminal { model.showTerminal() } else { model.panel = .output }
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: panel == kind ? .semibold : .regular))
+                .foregroundStyle(panel == kind ? Paint.text : Paint.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(panel == kind ? Paint.hover : .clear, in: .rect(cornerRadius: 6))
+                .contentShape(.rect)
+        }
+        .accessibilityAddTraits(panel == kind ? .isSelected : [])
+    }
+
+    private struct Host: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+}
+
+// MARK: Palette
+
+private struct PaletteView: View {
+    let model: AppModel
+    let palette: Palette
+    @State private var query = ""
+    @State private var items: [PaletteItem] = []
+    @State private var matches: [PaletteItem] = []
+    @State private var index = 0
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").font(.system(size: 15)).foregroundStyle(Paint.tertiary).frame(width: 20)
+                TextField(palette.title, text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .focused($isFocused)
+                    .onSubmit(chooseSelected)
+                    .onKeyPress(.downArrow) { move(1) }
+                    .onKeyPress(.upArrow) { move(-1) }
+                    .onKeyPress(.escape) { dismiss(); return .handled }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 16)
+            .frame(height: 52)
+            if !matches.isEmpty {
+                Paint.border.frame(height: 1)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 1) {
+                            ForEach(Array(matches.enumerated()), id: \.offset) { i, item in
+                                row(item, isSelected: i == index).id(i).onTapGesture { model.choose(item) }
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .frame(height: CGFloat(min(matches.count, 10)) * 33 + 11)
+                    .onChange(of: index) { _, index in proxy.scrollTo(index) }
+                }
+            }
+        }
+        .frame(width: 600)
+        .modifier(PanelSurface(radius: 14))
+        .shadow(color: .black.opacity(0.18), radius: 20, y: 12)
+        .onAppear { isFocused = true }
+        .onChange(of: isFocused) { _, focused in if !focused { dismiss() } }
+        .onChange(of: query) { update() }
+        .task {
+            items = await model.paletteItems(palette)
+            update()
+        }
+    }
+
+    private func row(_ item: PaletteItem, isSelected: Bool) -> some View {
+        HStack(spacing: 8) {
+            switch item.icon {
+            case .file: FileIcon(name: item.title, tint: isSelected ? Paint.accent : Paint.secondary)
+            case .symbol(let kind): KindIcon(kind: kind)
+            }
+            Text(item.title).foregroundStyle(Paint.text).lineLimit(1)
+            Text(item.subtitle).foregroundStyle(Paint.secondary).font(.system(size: 11)).lineLimit(1).truncationMode(.head)
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(isSelected ? Paint.selected : .clear, in: .rect(cornerRadius: 7))
+        .contentShape(.rect)
+    }
+
+    private func update() {
+        index = 0
+        guard !query.isEmpty else { return matches = Array(items.prefix(300)) }
+        matches = items.compactMap { item in FuzzyMatch.score(query, path: item.search).map { ($0, item) } }
+            .sorted { ($1.0, $0.1.search) < ($0.0, $1.1.search) }
+            .prefix(60).map(\.1)
+    }
+
+    private func move(_ offset: Int) -> KeyPress.Result {
+        if !matches.isEmpty { index = (index + offset + matches.count) % matches.count }
+        return .handled
+    }
+
+    private func chooseSelected() {
+        if matches.indices.contains(index) { model.choose(matches[index]) }
+    }
+
+    private func dismiss() { if model.palette == palette { model.palette = nil } }
+}
+
+// MARK: Prompts and empty state
+
+/// Asks for one line of text in the same place as the palette. Return confirms, Escape cancels.
+private struct PromptView: View {
+    let model: AppModel
+    let prompt: AppModel.Prompt
+    @State private var text: String
+    @FocusState private var isFocused: Bool
+
+    init(model: AppModel, prompt: AppModel.Prompt) {
+        self.model = model
+        self.prompt = prompt
+        let initial = switch prompt {
+        case .rename(let url): url.lastPathComponent
+        case .addPackage(let name), .renameSymbol(let name): name
+        default: ""
+        }
+        _text = State(initialValue: initial)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Paint.tertiary).frame(width: 20)
+                TextField(placeholder, text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .focused($isFocused)
+                    .onSubmit(submit)
+                    .onKeyPress(.escape) { dismiss(); return .handled }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 16)
+            .frame(height: 52)
+            Paint.border.frame(height: 1)
+            HStack(spacing: 6) {
+                Text(note).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                Keycap("return").padding(.leading, 10)
+                Text(action)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Paint.secondary)
+            .padding(.leading, 16)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
+        }
+        .frame(width: 480)
+        .modifier(PanelSurface(radius: 14))
+        .shadow(color: .black.opacity(0.18), radius: 20, y: 12)
+        .onAppear { isFocused = true }
+        .onChange(of: isFocused) { _, focused in if !focused { dismiss() } }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(note)
+    }
+
+    private func submit() {
+        dismiss()
+        model.submit(prompt, text)
+    }
+
+    private func dismiss() {
+        guard model.prompt?.id == prompt.id else { return }
+        model.prompt = nil
+        // Give the keyboard back to the code.
+        if let view = model.active?.editor.textView { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
+    }
+
+    private var symbol: String {
+        switch prompt {
+        case .newFile: "doc.badge.plus"
+        case .newFolder: "folder.badge.plus"
+        case .rename: "pencil"
+        case .renameSymbol: "character.cursor.ibeam"
+        case .goToLine: "arrow.right.to.line"
+        case .addPackage: "shippingbox"
+        }
+    }
+
+    private var note: String {
+        switch prompt {
+        case .newFile(let parent): "New file in \(parent.lastPathComponent)"
+        case .newFolder(let parent): "New folder in \(parent.lastPathComponent)"
+        case .rename(let url): "Rename \(url.lastPathComponent)"
+        case .renameSymbol(let name): "Rename “\(name)” everywhere"
+        case .goToLine: "Go to line"
+        case .addPackage: "uv will download and install this from PyPI. Check the name before adding it."
+        }
+    }
+
+    private var placeholder: String {
+        switch prompt {
+        case .addPackage: "Package name"
+        case .goToLine: "Line number"
+        default: "Name"
+        }
+    }
+
+    private var action: String {
+        switch prompt {
+        case .newFile, .newFolder: "Create"
+        case .rename, .renameSymbol: "Rename"
+        case .addPackage: "Add"
+        case .goToLine: "Go"
+        }
+    }
+}
+
+private struct Keycap: View {
+    let keys: String
+
+    init(_ keys: String) { self.keys = keys }
+
+    var body: some View {
+        Text(keys)
+            .font(.system(size: 11))
+            .foregroundStyle(Paint.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Paint.panel, in: .rect(cornerRadius: 5))
+            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Paint.strongBorder) }
+    }
+}
+
+private struct Welcome: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Image(systemName: "bird").font(.system(size: 40, weight: .light)).foregroundStyle(Paint.tertiary)
+            if model.folder == nil {
+                VStack(spacing: 10) {
+                    Button("Open a folder or file…") { model.openPanel() }
+                    Text("Tern finds the uv environment for each Python file by itself.").foregroundStyle(Paint.secondary)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    shortcut("Open file by name", "⌘P")
+                    shortcut("New file", "⌘N")
+                    shortcut("Open another folder", "⌘O")
+                }
+            }
+        }
+        .padding(.bottom, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func shortcut(_ title: String, _ keys: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(Paint.secondary)
+            Spacer()
+            Keycap(keys)
+        }
+        .frame(width: 240)
+        .accessibilityElement(children: .combine)
+    }
+}
