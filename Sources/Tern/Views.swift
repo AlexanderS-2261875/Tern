@@ -96,13 +96,15 @@ private struct BarButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: isProminent || !isEnabled ? 11 : 13))
-                .foregroundStyle(isProminent ? Paint.onAccent : isEnabled ? Paint.secondary : Paint.tertiary)
+                .foregroundStyle(isProminent ? Paint.onAccent : !isEnabled ? Paint.tertiary : isOn ? Paint.accent : isHovered ? Paint.text : Paint.secondary)
                 .frame(width: 28, height: 28)
                 .background(background, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .onHover { isHovered = $0 }
+        .animation(.hover, value: isHovered)
+        .animation(.hover, value: isOn)
         .accessibilityLabel(title)
     }
 
@@ -236,7 +238,7 @@ private struct ProjectSwitcher: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Paint.tertiary)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(isHovered ? Paint.secondary : Paint.tertiary)
             }
             .padding(.horizontal, 8)
             .frame(height: 42)
@@ -245,6 +247,7 @@ private struct ProjectSwitcher: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .animation(.hover, value: isHovered)
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Paint.border.frame(height: 1) }
@@ -261,6 +264,7 @@ private struct ProjectSwitcher: View {
 
 private struct ProjectList: View {
     let model: AppModel
+    @State private var opensHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -270,7 +274,7 @@ private struct ProjectList: View {
                 Row(model: model, project: project)
             }
             Paint.border.frame(height: 1).padding(.vertical, 4)
-            Button { 
+            Button {
                 model.showsProjects = false
                 model.openPanel()
             } label: {
@@ -284,9 +288,12 @@ private struct ProjectList: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(height: 36)
+                .background(opensHovered ? Paint.hover : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .onHover { opensHovered = $0 }
+            .animation(.hover, value: opensHovered)
         }
         .padding(6)
         .frame(width: 280)
@@ -310,13 +317,7 @@ private struct ProjectList: View {
                 .truncationMode(.middle)
                 Spacer(minLength: 4)
                 if isHovered {
-                    Button { model.close(project) } label: {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Paint.secondary)
-                            .frame(width: 20, height: 20).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Close project")
-                    .accessibilityLabel("Close \(project.name)")
+                    IconButton(title: "Close \(project.name)", symbol: "xmark", symbolSize: 8.5, weight: .bold) { model.close(project) }
                 } else if project.hasUnsavedChanges {
                     Circle().fill(Paint.secondary).frame(width: 6, height: 6).frame(width: 20).help("Unsaved changes")
                 } else if isInFront {
@@ -329,6 +330,7 @@ private struct ProjectList: View {
             .contentShape(.rect)
             .onTapGesture { model.switchTo(project) }
             .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isInFront ? [.isButton, .isSelected] : .isButton)
         }
@@ -368,9 +370,11 @@ private struct FileRow: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Paint.tertiary)
                 .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                .animation(.snappy(duration: 0.16), value: row.isExpanded)
                 .opacity(row.isFolder ? 1 : 0)
                 .frame(width: 10)
-            FileIcon(name: row.url.lastPathComponent, isFolder: row.isFolder, tint: isSelected ? Paint.accent : Paint.secondary)
+            FileIcon(name: row.url.lastPathComponent, isFolder: row.isFolder, isOpen: row.isExpanded, tint: isSelected ? Paint.accent : nil)
+                .font(.system(size: 12))
             Text(row.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
         }
         .opacity(isDimmed ? 0.55 : 1)
@@ -381,30 +385,80 @@ private struct FileRow: View {
     }
 }
 
+/// A file's kind at a glance: a symbol in the quiet color of its language.
 private struct FileIcon: View {
     let name: String
     var isFolder = false
-    /// One quiet color for every kind of file; the symbol tells them apart.
-    var tint = Paint.secondary
+    var isOpen = false
+    /// Overrides the kind's own color, for the selected row.
+    var tint: Color?
 
     var body: some View {
-        Image(systemName: symbol).foregroundStyle(tint).frame(width: 16)
+        let look = isFolder ? Look(isOpen ? "folder.fill" : "folder", Paint.secondary) : Self.look(for: name)
+        Group {
+            if let letters = look.letters {
+                Text(letters).font(.system(size: 8, weight: .heavy, design: .rounded)).kerning(-0.2)
+            } else {
+                Image(systemName: look.symbol).symbolRenderingMode(.monochrome)
+            }
+        }
+        .foregroundStyle(tint ?? look.color)
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
     }
 
-    private var language: Language { .detect(filename: name, content: "") }
+    private struct Look {
+        var symbol = "doc"
+        var letters: String?
+        var color: Color
 
-    private var symbol: String {
-        if isFolder { return "folder" }
-        return switch language {
-        case .python: "chevron.left.forwardslash.chevron.right"
-        case .javascript, .typescript, .json: "curlybraces"
-        case .html, .css: "globe"
-        case .turtle, .trig, .ntriples, .notation3, .xml: "point.3.connected.trianglepath.dotted"
-        case .sparql: "magnifyingglass"
-        case .markdown: "text.alignleft"
-        case .yaml, .toml: "gearshape"
-        case .shell: "terminal"
-        case .plain: "doc"
+        init(_ symbol: String, _ color: Color) { (self.symbol, self.color) = (symbol, color) }
+        init(letters: String, _ color: Color) { (self.letters, self.color) = (letters, color) }
+    }
+
+    private static let red = Color(nsColor: Theme.terminal[1]), green = Color(nsColor: Theme.terminal[2]), amber = Color(nsColor: Theme.terminal[3])
+    private static let blue = Color(nsColor: Theme.terminal[4]), purple = Color(nsColor: Theme.terminal[5]), teal = Color(nsColor: Theme.terminal[6])
+
+    private static func look(for name: String) -> Look {
+        let lower = name.lowercased()
+        let kind = lower.split(separator: ".").count > 1 || lower.hasPrefix(".") ? String(lower.split(separator: ".").last ?? "") : ""
+        // Names that say more than their extension.
+        switch lower {
+        case "dockerfile", "compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml": return Look("shippingbox", blue)
+        case "license", "licence", "license.md", "license.txt": return Look("checkmark.seal", amber)
+        case "readme.md", "readme": return Look("book", blue)
+        case "package.swift", "package.json", "pyproject.toml", "cargo.toml": return Look("shippingbox", amber)
+        case "makefile", "build.sh": return Look("hammer", Paint.secondary)
+        default: break
+        }
+        if lower.hasPrefix(".env") { return Look("key", amber) }
+        if lower.hasPrefix(".git") { return Look("arrow.triangle.branch", red) }
+        switch kind {
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "icns", "ico", "tiff", "bmp": return Look("photo", purple)
+        case "svg": return Look("scribble.variable", amber)
+        case "pdf": return Look("doc.richtext", red)
+        case "zip", "tar", "gz", "tgz", "dmg": return Look("archivebox", Paint.secondary)
+        case "lock": return Look("lock", Paint.tertiary)
+        case "swift": return Look("swift", amber)
+        case "csv", "tsv": return Look("tablecells", green)
+        case "sql", "db", "sqlite": return Look("cylinder.split.1x2", blue)
+        case "txt", "log": return Look("doc.text", Paint.secondary)
+        case "ipynb": return Look("book.pages", amber)
+        default: break
+        }
+        return switch Language.detect(filename: name, content: "") {
+        case .python: Look("chevron.left.forwardslash.chevron.right", blue)
+        case .javascript: Look(letters: "JS", amber)
+        case .typescript: Look(letters: "TS", blue)
+        case .json: Look("curlybraces", amber)
+        case .html: Look("globe", red)
+        case .css: Look("paintbrush.pointed", purple)
+        case .turtle, .trig, .ntriples, .notation3, .xml: Look("point.3.connected.trianglepath.dotted", teal)
+        case .sparql: Look("magnifyingglass", teal)
+        case .markdown: Look("text.alignleft", blue)
+        case .yaml, .toml: Look("gearshape", Paint.secondary)
+        case .shell: Look("terminal", green)
+        case .plain: Look("doc", Paint.secondary)
         }
     }
 }
@@ -441,32 +495,49 @@ private struct TabStrip: View {
         let close: () -> Void
         @State private var isHovered = false
 
+        @State private var closeHovered = false
+
+        private var showsDot: Bool { document.isDirty && !isHovered }
+
         var body: some View {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Button(action: select) {
                     HStack(spacing: 6) {
                         FileIcon(name: document.name).font(.system(size: 11))
-                        Text(document.name).font(.system(size: 12)).foregroundStyle(isActive ? Paint.text : Paint.secondary)
+                            .saturation(isActive || isHovered ? 1 : 0.6)
+                            .opacity(isActive || isHovered ? 1 : 0.8)
+                        Text(document.name).font(.system(size: 12)).foregroundStyle(isActive || isHovered ? Paint.text : Paint.secondary)
                     }
-                    .padding(.leading, 10)
+                    .padding(.leading, 9)
                     .frame(height: 28)
                     .contentShape(.rect)
                 }
                 .accessibilityAddTraits(isActive ? .isSelected : [])
                 Button(action: close) {
-                    Image(systemName: document.isDirty && !isHovered ? "circle.fill" : "xmark")
-                        .font(.system(size: document.isDirty && !isHovered ? 7 : 8, weight: .bold))
-                        .frame(width: 16, height: 28)
-                        .contentShape(.rect)
+                    ZStack {
+                        Circle().fill(Paint.secondary).frame(width: 6, height: 6)
+                            .scaleEffect(showsDot ? 1 : 0.4).opacity(showsDot ? 1 : 0)
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(closeHovered ? Paint.text : Paint.secondary)
+                            .scaleEffect(showsDot ? 0.6 : 1).opacity(showsDot ? 0 : 1)
+                    }
+                    .frame(width: 18, height: 18)
+                    .background(closeHovered ? Paint.press : .clear, in: .rect(cornerRadius: 5))
+                    .frame(width: 20, height: 28)
+                    .contentShape(.rect)
                 }
-                .foregroundStyle(document.isDirty ? Paint.secondary : Paint.tertiary)
+                .onHover { closeHovered = $0 }
                 .opacity(isHovered || isActive || document.isDirty ? 1 : 0)
                 .accessibilityLabel(document.isDirty ? "Close \(document.name), unsaved" : "Close \(document.name)")
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 6)
+            .padding(.trailing, 4)
             .background(isActive ? Paint.hover : isHovered ? Paint.hover.opacity(0.6) : .clear, in: .rect(cornerRadius: 7))
             .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
+            .animation(.hover, value: closeHovered)
+            .animation(.hover, value: isActive)
+            .animation(.hover, value: document.isDirty)
             .help(document.url?.path ?? "Not saved yet")
         }
     }
@@ -476,6 +547,7 @@ private struct TabStrip: View {
 
 private struct EnvironmentMenu: View {
     let model: AppModel
+    @State private var isHovered = false
 
     var body: some View {
         Menu {
@@ -527,7 +599,10 @@ private struct EnvironmentMenu: View {
         .fixedSize()
         .padding(.horizontal, 9)
         .frame(height: 28)
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Paint.border) }
+        .background(isHovered ? Paint.hover : .clear, in: .rect(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(isHovered ? Paint.strongBorder : Paint.border) }
+        .onHover { isHovered = $0 }
+        .animation(.hover, value: isHovered)
         .disabled(model.runner.isRunning || (model.folder == nil && model.active?.language != .python))
         .help(help)
     }
@@ -579,7 +654,7 @@ private struct StatusBar: View {
     @State private var showsProblems = false
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 10) {
             if let first = document.problems.first {
                 Button { showsProblems.toggle() } label: {
                     HStack(spacing: 5) {
@@ -601,22 +676,29 @@ private struct StatusBar: View {
                 .help("uv could not start the ty language server. The first time, it needs the internet")
             }
             Spacer()
-            Button("Ln \(document.line), Col \(document.column)") { model.prompt = .goToLine }
-                .monospacedDigit()
-                .help("Go to line (⌘L)")
-            Menu(document.language.displayName) {
+            Button { model.prompt = .goToLine } label: {
+                Text("Ln \(document.line), Col \(document.column)").monospacedDigit().padding(.horizontal, 6).frame(height: 20).contentShape(.rect)
+                    .modifier(HoverLift(plate: true))
+            }
+            .help("Go to line (⌘L)")
+            Menu {
                 ForEach(Language.allCases) { language in
                     Button(language.displayName) { model.setLanguage(language, for: document) }
                 }
+            } label: {
+                Text(document.language.displayName).padding(.horizontal, 6).frame(height: 20).contentShape(.rect)
+                    .modifier(HoverLift(plate: true))
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help("Change the language of this file")
         }
         .buttonStyle(.plain)
         .font(.system(size: 11))
         .foregroundStyle(Paint.secondary)
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
         .frame(height: 30)
     }
 }
@@ -690,15 +772,15 @@ private struct BottomPanel: View {
                 tab("Terminal", .terminal)
                 if model.runner.isRunning { ProgressView().controlSize(.mini).padding(.leading, 4) }
                 Spacer()
-                if panel == .output { Button("Clear", systemImage: "trash") { model.runner.output.clear() }.padding(.trailing, 4) }
-                Button("Hide", systemImage: "xmark") { model.hidePanel() }
+                if panel == .output { IconButton(title: "Clear the output", symbol: "trash", size: 22, weight: .regular) { model.runner.output.clear() } }
+                IconButton(title: "Hide the panel", symbol: "xmark", size: 22, symbolSize: 9, weight: .bold) { model.hidePanel() }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.plain)
             .font(.system(size: 11))
             .foregroundStyle(Paint.secondary)
             .padding(.leading, 8)
-            .padding(.trailing, 14)
+            .padding(.trailing, 10)
             .frame(height: 34)
             if panel == .terminal {
                 Host(view: model.terminal.view).id(model.project.id).onAppear { model.startTerminal() }
@@ -732,6 +814,7 @@ private struct BottomPanel: View {
                 .frame(height: 22)
                 .background(panel == kind ? Paint.hover : .clear, in: .rect(cornerRadius: 6))
                 .contentShape(.rect)
+                .modifier(TabHover(isOn: panel == kind))
         }
         .accessibilityAddTraits(panel == kind ? .isSelected : [])
     }
@@ -984,10 +1067,10 @@ private struct Welcome: View {
                     Text("Tern finds the uv environment for each Python file by itself.").foregroundStyle(Paint.secondary)
                 }
             } else {
-                VStack(spacing: 12) {
-                    shortcut("Open file by name", "⌘P")
-                    shortcut("New file", "⌘N")
-                    shortcut("Open another folder", "⌘O")
+                VStack(spacing: 2) {
+                    shortcut("Open file by name", "⌘P") { model.palette = .files }
+                    shortcut("New file", "⌘N") { model.newDocument() }
+                    shortcut("Open another folder", "⌘O") { model.openPanel() }
                 }
             }
         }
@@ -995,13 +1078,32 @@ private struct Welcome: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func shortcut(_ title: String, _ keys: String) -> some View {
-        HStack {
-            Text(title).foregroundStyle(Paint.secondary)
-            Spacer()
-            Keycap(keys)
+    private func shortcut(_ title: String, _ keys: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                Keycap(keys)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: 260, height: 30)
+            .contentShape(.rect)
+            .modifier(HoverLift(plate: true, radius: 8))
         }
-        .frame(width: 240)
+        .buttonStyle(PressStyle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// An unselected tab of the bottom panel shows it can be clicked.
+private struct TabHover: ViewModifier {
+    let isOn: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(!isOn && isHovered ? Paint.hover.opacity(0.6) : .clear, in: .rect(cornerRadius: 6))
+            .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
     }
 }

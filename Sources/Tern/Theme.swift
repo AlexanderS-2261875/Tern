@@ -12,6 +12,8 @@ enum Theme {
     /// Popups that float over the editor.
     static let panel = color(light: 0xFFFFFF, dark: 0x25272C)
     static let hover = color(light: 0xEDEDEA, dark: 0x26282D)
+    /// A step stronger than hover, for a small control on a row that is already lit.
+    static let press = color(light: 0xDEDEDA, dark: 0x34373E)
     static let selected = color(light: 0xDFEFEF, dark: 0x1D3536)
     static let border = color(light: 0xE9E9E6, dark: 0x292B30)
     static let strongBorder = color(light: 0xD8D8D4, dark: 0x393B42)
@@ -76,6 +78,7 @@ enum Paint {
     static let tertiary = Color(nsColor: Theme.tertiary)
     static let panel = Color(nsColor: Theme.panel)
     static let hover = Color(nsColor: Theme.hover)
+    static let press = Color(nsColor: Theme.press)
     static let selected = Color(nsColor: Theme.selected)
     static let border = Color(nsColor: Theme.border)
     static let strongBorder = Color(nsColor: Theme.strongBorder)
@@ -100,5 +103,64 @@ struct PanelSurface: ViewModifier {
             .background(Paint.panel, in: .rect(cornerRadius: radius))
             .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(Paint.strongBorder) }
             .clipShape(.rect(cornerRadius: radius))
+    }
+}
+
+/// How long a hover or press takes to show: quick enough to feel direct, slow enough not to flicker.
+extension Animation {
+    static let hover = Animation.easeOut(duration: 0.12)
+}
+
+/// Buttons give a little under the pointer.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.hover, value: configuration.isPressed)
+    }
+}
+
+/// A small symbol that lights up with a rounded plate under the pointer: close, clear, refresh.
+struct IconButton: View {
+    let title: String
+    let symbol: String
+    var size: CGFloat = 20
+    var symbolSize: CGFloat = 10
+    var weight = Font.Weight.semibold
+    var tint = Paint.secondary
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: symbolSize, weight: weight))
+                .foregroundStyle(isHovered ? Paint.text : tint)
+                .frame(width: size, height: size)
+                .background(isHovered ? Paint.press : .clear, in: .rect(cornerRadius: size * 0.3))
+                .contentShape(.rect)
+        }
+        .buttonStyle(PressStyle())
+        .onHover { isHovered = $0 }
+        .animation(.hover, value: isHovered)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Text-only controls brighten, and may get a plate, under the pointer.
+struct HoverLift: ViewModifier {
+    var plate = false
+    var radius: CGFloat = 6
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(isHovered && isEnabled ? Paint.text : Paint.secondary)
+            .background(plate && isHovered && isEnabled ? Paint.hover : .clear, in: .rect(cornerRadius: radius))
+            .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
     }
 }

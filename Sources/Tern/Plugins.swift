@@ -156,13 +156,15 @@ struct PluginStrip: View {
                 Image(systemName: symbol)
                     .symbolVariant(isOn ? .fill : .none)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(isOn ? Paint.accent : Paint.secondary)
+                    .foregroundStyle(isOn ? Paint.accent : isHovered ? Paint.text : Paint.secondary)
                     .frame(width: 30, height: 26)
                     .background(isOn ? Paint.selected : isHovered ? Paint.hover : .clear, in: .rect(cornerRadius: 7))
                     .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
             .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
+            .animation(.hover, value: isOn)
             .help(title)
             .accessibilityLabel(title)
             .accessibilityAddTraits(isOn ? .isSelected : [])
@@ -184,11 +186,11 @@ struct PluginPanel: View {
                     Text(plugin.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(Paint.secondary)
                     if model.plugins.busy.contains(plugin), status == nil { ProgressView().controlSize(.mini) }
                     Spacer()
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.plugins.refresh(plugin, in: model.folder) } }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Paint.tertiary)
+                    IconButton(title: "Refresh", symbol: "arrow.clockwise", tint: Paint.tertiary) { Task { await model.plugins.refresh(plugin, in: model.folder) } }
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 8)
+                .padding(.leading, 6)
+                .padding(.trailing, 1)
+                .padding(.bottom, 6)
                 if let status {
                     if let note = status.note {
                         Text(note).font(.system(size: 12)).foregroundStyle(Paint.secondary).fixedSize(horizontal: false, vertical: true)
@@ -203,7 +205,7 @@ struct PluginPanel: View {
                                         .background(Paint.hover, in: .rect(cornerRadius: 7))
                                         .contentShape(.rect)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(PressStyle())
                                 .help(Self.explanation(action))
                             }
                         }
@@ -263,6 +265,7 @@ struct PluginPanel: View {
                 }
             }
             .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
             .contextMenu { actions }
             .help(item.detail)
         }
