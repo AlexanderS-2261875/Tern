@@ -424,6 +424,38 @@ enum SmokeTest {
         model.panel = nil
         for file in [long, other] { try? FileManager.default.removeItem(at: file) }
 
+        // A second project keeps its own tabs, tree and shell, and the first comes back as it was.
+        let shop = demo.deletingLastPathComponent().appending(path: "shop")
+        try? FileManager.default.createDirectory(at: shop, withIntermediateDirectories: true)
+        try? "price = 3\n".write(to: shop.appending(path: "prices.py"), atomically: true, encoding: .utf8)
+        let first = model.project, firstTabs = model.documents.count, firstActive = model.active?.url
+        model.open(shop)
+        await pause(600)
+        check("a second project opens beside the first", model.projects.count == 2 && model.folder?.lastPathComponent == "shop" && model.documents.isEmpty
+              && model.rows.map(\.url.lastPathComponent) == ["prices.py"], "\(model.projects.count) \(model.rows.count)")
+        model.open(shop.appending(path: "prices.py"))
+        model.showTerminal()
+        for _ in 0..<50 where !model.terminal.isRunning { await pause(100) }
+        await pause(1200)
+        model.terminal.send("pwd\r")
+        for _ in 0..<50 where !model.terminal.screen.visibleText.contains("/shop") { await pause(100) }
+        check("each project has its own shell", model.terminal.screen.visibleText.contains("/shop") && model.terminal !== first.terminal)
+        model.showsProjects = true
+        await pause(900)
+        await shot("10-projects", shots)
+        model.showsProjects = false
+        model.hidePanel()
+        model.switchTo(first)
+        await pause(600)
+        check("switching back restores the tabs", model.project === first && model.documents.count == firstTabs && model.active?.url == firstActive
+              && model.rows.contains { $0.url.lastPathComponent == "ingest" }, "\(model.documents.count)/\(firstTabs)")
+        model.switchToNeighbor(1)
+        check("next project", model.folder?.lastPathComponent == "shop" && model.active?.url?.lastPathComponent == "prices.py")
+        model.close(model.project)
+        await pause(300)
+        check("closing a project returns to the other", model.projects.count == 1 && model.project === first && model.documents.count == firstTabs)
+        try? FileManager.default.removeItem(at: shop)
+
         model.newDocument()
         let scratch = model.active!, view = scratch.editor.textView
         func type(_ text: String) {

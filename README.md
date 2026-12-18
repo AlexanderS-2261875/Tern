@@ -47,6 +47,10 @@ Neither runs the code in the opened folder; pressing Run does.
 
 ⇧⌘F searches all files of the opened folder for a text, upper and lower case alike, and ⌘P opens a file by name.
 
+## Projects
+
+Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
+
 ## Markdown
 
 ⇧⌘M shows a Markdown file as a page beside its text, and follows what you type. Code blocks keep the editor's

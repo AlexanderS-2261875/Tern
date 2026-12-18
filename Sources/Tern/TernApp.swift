@@ -38,12 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) { model.diskChanged() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.confirmClose(model.documents) ? .terminateNow : .terminateCancel
+        model.confirmQuit() ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) { 
         model.runner.stop()
-        model.terminal.stop()
+        model.stopTerminals()
         model.python.stopAll()
     }
 }
@@ -92,6 +92,11 @@ private struct EditorCommands: Commands {
             Divider()
             Button("Next Tab") { model.activateNeighbor(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Previous Tab") { model.activateNeighbor(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Divider()
+            Button("Projects…") { model.showsProjects.toggle() }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Next Project") { model.switchToNeighbor(1) }.keyboardShortcut("]", modifiers: [.command, .option]).disabled(model.projects.count < 2)
+            Button("Previous Project") { model.switchToNeighbor(-1) }.keyboardShortcut("[", modifiers: [.command, .option]).disabled(model.projects.count < 2)
+            Button("Close Project") { model.close(model.project) }.disabled(model.folder == nil)
             Divider()
         }
         CommandMenu("Code") {

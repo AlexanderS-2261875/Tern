@@ -35,6 +35,26 @@ struct PaletteItem: Identifiable {
     let location: LSP.Location
 }
 
+/// One open project: its folder, its tabs and its own shell. The one without a folder holds loose files.
+@Observable
+final class Project: Identifiable {
+    let folder: URL?
+    fileprivate(set) var documents: [Document] = []
+    fileprivate(set) var active: Document?
+    @ObservationIgnored fileprivate var expanded: Set<String> = []
+    /// Files to reopen the first time the project comes to the front.
+    @ObservationIgnored fileprivate var pending: Preferences.Session?
+    @ObservationIgnored private(set) lazy var terminal = TerminalSession()
+    @ObservationIgnored fileprivate(set) var hasTerminal = false
+
+    fileprivate init(folder: URL?) { self.folder = folder }
+
+    var name: String { folder?.lastPathComponent ?? "No project" }
+    var path: String { folder.map { ($0.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath } ?? "" }
+    var hasUnsavedChanges: Bool { documents.contains(where: \.isDirty) }
+    fileprivate var key: String { folder?.path ?? "" }
+}
+
 @Observable
 final class AppModel {
     enum Prompt: Identifiable {
@@ -51,10 +71,23 @@ final class AppModel {
         }
     }
 
-    private(set) var folder: URL?
+    /// The open projects, in the order they were opened.
+    private(set) var projects: [Project] = []
+    /// The project in front. Without any project, the one that holds loose files.
+    private(set) var project: Project
+    @ObservationIgnored private let loose = Project(folder: nil)
+    var showsProjects = false
+
+    var folder: URL? { project.folder }
     private(set) var rows: [TreeRow] = []
-    private(set) var documents: [Document] = []
-    private(set) var active: Document?
+    private(set) var documents: [Document] {
+        get { project.documents }
+        set { project.documents = newValue }
+    }
+    private(set) var active: Document? {
+        get { project.active }
+        set { project.active = newValue }
+    }
     private(set) var environments: [PythonEnvironment] = []
     private(set) var interpreters: [Interpreter] = []
     private(set) var folderChoice = EnvironmentChoice.none
@@ -71,10 +104,13 @@ final class AppModel {
 
     let python = PythonSupport()
     let runner = Runner()
-    let terminal = TerminalSession()
+    var terminal: TerminalSession { project.terminal }
     let preferences = Preferences.shared
 
-    @ObservationIgnored private var expanded: Set<String> = []
+    private var expanded: Set<String> {
+        get { project.expanded }
+        set { project.expanded = newValue }
+    }
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var checks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var history: [LSP.Location] = []
@@ -86,6 +122,7 @@ final class AppModel {
     nonisolated static let hiddenNames: Set<String> = [".git", ".DS_Store", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache"]
 
     init() {
+        project = loose
         runner.output.openLocation = { [weak self] url, line in
             self?.open(url)
             self?.active?.editor.goTo(line: line)
@@ -96,17 +133,89 @@ final class AppModel {
     // MARK: Session
 
     func restore() {
-        if let folder = preferences.folder, FileManager.default.fileExists(atPath: folder.path) { show(folder) }
-        let activeFile = preferences.activeFile
-        for path in preferences.openFiles where FileManager.default.fileExists(atPath: path) {
-            if let document = try? Document(contentsOf: URL(filePath: path)) { add(document) }
-        }
-        if let document = documents.first(where: { $0.url?.path == activeFile }) ?? documents.last { activate(document) }
+        let stored = preferences.projects.filter { FileManager.default.fileExists(atPath: $0) }
+        projects = stored.map { Project(folder: URL(filePath: $0, directoryHint: .isDirectory)) }
+        for project in projects + [loose] { project.pending = preferences.sessions[project.key] }
+        bring(projects.first { $0.key == preferences.currentProject } ?? projects.first ?? loose)
     }
 
     private func rememberFiles() {
-        preferences.openFiles = documents.compactMap { $0.url?.path }
-        preferences.activeFile = active?.url?.path
+        // A project that never came to the front still has its files waiting.
+        guard project.pending == nil else { return }
+        preferences.sessions[project.key] = .init(files: documents.compactMap { $0.url?.path }, active: active?.url?.path)
+    }
+
+    private func rememberProjects() {
+        preferences.projects = projects.map(\.key)
+        preferences.currentProject = project.folder?.path
+        let known = Set(projects.map(\.key) + [""])
+        preferences.sessions = preferences.sessions.filter { known.contains($0.key) }
+    }
+
+    // MARK: Projects
+
+    /// Brings a project to the front, with its own tabs, file tree and shell.
+    func switchTo(_ project: Project) {
+        showsProjects = false
+        guard project !== self.project else { return }
+        active?.editor.assist.dismiss()
+        palette = nil
+        prompt = nil
+        bring(project)
+    }
+
+    private func bring(_ project: Project) {
+        self.project = project
+        rememberProjects()
+        if let pending = project.pending {
+            project.pending = nil
+            for path in pending.files where FileManager.default.fileExists(atPath: path) && !documents.contains(where: { $0.url?.path == path }) {
+                if let document = try? Document(contentsOf: URL(filePath: path)) { add(document) }
+            }
+            project.active = documents.first { $0.url?.path == pending.active } ?? documents.last
+        }
+        watch()
+        documents.forEach { $0.reloadIfChanged() }
+        if let active { activate(active) }
+        if panel == .terminal { showTerminal() }
+    }
+
+    func switchToNeighbor(_ offset: Int) {
+        guard projects.count > 1, let index = projects.firstIndex(where: { $0 === project }) else { return }
+        switchTo(projects[(index + offset + projects.count) % projects.count])
+    }
+
+    /// Closes a project and its tabs; the folder itself is left alone.
+    func close(_ closing: Project) {
+        guard let index = projects.firstIndex(where: { $0 === closing }) else { return }
+        if closing.hasUnsavedChanges {
+            switchTo(closing)
+            guard confirmClose(closing.documents) else { return }
+        }
+        let wasInFront = closing === project
+        for document in closing.documents {
+            checks.removeValue(forKey: document.id)?.cancel()
+            document.editor.assist.dismiss()
+            python.detach(document)
+        }
+        closing.documents = []
+        closing.active = nil
+        if closing.hasTerminal { closing.terminal.stop() }
+        projects.remove(at: index)
+        if wasInFront { bring(projects.isEmpty ? loose : projects[min(index, projects.count - 1)]) } else { rememberProjects() }
+    }
+
+    /// Asks about unsaved changes in every project. Returns false if the user cancels.
+    func confirmQuit() -> Bool {
+        for candidate in projects + [loose] where candidate.hasUnsavedChanges {
+            switchTo(candidate)
+            if !confirmClose(candidate.documents) { return false }
+        }
+        return true
+    }
+
+    func stopTerminals() {
+        for project in projects + [loose] where project.hasTerminal { project.terminal.stop() }
     }
 
     // MARK: Folder
@@ -125,9 +234,19 @@ final class AppModel {
     func open(_ url: URL) {
         let url = url.standardizedFileURL
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            guard url.path != folder?.path, confirmClose(documents) else { return }
-            documents.forEach(remove)
-            show(url)
+            if let existing = projects.first(where: { $0.folder?.path == url.path }) { return switchTo(existing) }
+            let added = Project(folder: url)
+            if project === loose {
+                // Loose files come along, so nothing disappears behind the new project.
+                added.documents = loose.documents
+                added.active = loose.active
+                loose.documents = []
+                loose.active = nil
+                preferences.sessions[""] = nil
+            }
+            projects.append(added)
+            switchTo(added)
+            rememberFiles()
             return
         }
         if let existing = documents.first(where: { $0.url?.path == url.path }) { return activate(existing) }
@@ -141,15 +260,15 @@ final class AppModel {
         }
     }
 
-    private func show(_ url: URL) {
-        folder = url
-        preferences.folder = url
-        expanded = []
+    /// Follows the folder of the project in front.
+    private func watch() {
         watcher?.stop()
-        watcher = FolderWatcher(url) { [weak self] paths in
-            self?.diskChanged()
-            let sources = paths.filter { ($0.hasSuffix(".py") || $0.hasSuffix(".pyi") || $0.hasSuffix("pyproject.toml")) && !$0.contains("/site-packages/") }
-            self?.python.filesChanged(sources.prefix(500).map { URL(filePath: $0) })
+        watcher = folder.map { url in
+            FolderWatcher(url) { [weak self] paths in
+                self?.diskChanged()
+                let sources = paths.filter { ($0.hasSuffix(".py") || $0.hasSuffix(".pyi") || $0.hasSuffix("pyproject.toml")) && !$0.contains("/site-packages/") }
+                self?.python.filesChanged(sources.prefix(500).map { URL(filePath: $0) })
+            }
         }
         reloadTree()
         refreshEnvironments()
@@ -211,7 +330,9 @@ final class AppModel {
 
     /// The shell starts in the project folder, or beside the current file when no folder is open.
     func startTerminal() {
-        terminal.onExit = { [weak self] in if self?.panel == .terminal { self?.hidePanel() } }
+        let project = project
+        project.hasTerminal = true
+        terminal.onExit = { [weak self, weak project] in if self?.panel == .terminal, self?.project === project { self?.hidePanel() } }
         terminal.start(in: folder ?? active?.url?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser)
     }
 

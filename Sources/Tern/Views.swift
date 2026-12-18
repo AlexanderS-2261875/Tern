@@ -171,6 +171,9 @@ private struct Sidebar: View {
         .onKeyPress(.rightArrow) { expand(true) }
         .onKeyPress(.leftArrow) { expand(false) }
         .onChange(of: model.active?.url) { _, url in if let url { selection = url.path } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !model.projects.isEmpty { ProjectSwitcher(model: model) }
+        }
         .overlay {
             if model.folder == nil {
                 Button("Open Folder…") { model.openPanel() }
@@ -206,6 +209,142 @@ private struct Sidebar: View {
         }
         Divider()
         Button("Move to Trash", role: .destructive) { model.trash(row.url) }
+    }
+}
+
+/// Bottom of the sidebar: the project in front, and a list of the others one click away.
+private struct ProjectSwitcher: View {
+    @Bindable var model: AppModel
+    @State private var isHovered = false
+
+    var body: some View {
+        Button { model.showsProjects.toggle() } label: {
+            HStack(spacing: 9) {
+                ProjectTile(project: model.project)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.project.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Paint.text)
+                    Text(subtitle).font(.system(size: 10.5)).foregroundStyle(Paint.secondary)
+                }
+                .lineLimit(1)
+                .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Paint.tertiary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 42)
+            .background(isHovered || model.showsProjects ? Paint.hover : .clear, in: .rect(cornerRadius: 9))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .overlay(alignment: .top) { Paint.border.frame(height: 1) }
+        .accessibilityLabel("Projects, \(model.project.name) in front")
+        .popover(isPresented: $model.showsProjects, arrowEdge: .top) { ProjectList(model: model) }
+    }
+
+    private var subtitle: String {
+        let others = model.projects.count - (model.folder == nil ? 0 : 1)
+        if model.folder == nil { return "\(others) open" }
+        return others == 0 ? model.project.path : "\(others) more open"
+    }
+}
+
+private struct ProjectList: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Projects").font(.system(size: 11, weight: .medium)).foregroundStyle(Paint.secondary)
+                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 3)
+            ForEach(model.projects) { project in
+                Row(model: model, project: project)
+            }
+            Paint.border.frame(height: 1).padding(.vertical, 4)
+            Button { 
+                model.showsProjects = false
+                model.openPanel()
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(Paint.secondary)
+                        .frame(width: 24, height: 24)
+                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Paint.strongBorder, style: .init(lineWidth: 1, dash: [3, 2])) }
+                    Text("Open Project…").font(.system(size: 12))
+                    Spacer()
+                    Keycap("⌘O")
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 36)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(6)
+        .frame(width: 280)
+    }
+
+    private struct Row: View {
+        let model: AppModel
+        let project: Project
+        @State private var isHovered = false
+
+        private var isInFront: Bool { project === model.project }
+
+        var body: some View {
+            HStack(spacing: 9) {
+                ProjectTile(project: project)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(project.name).font(.system(size: 12, weight: isInFront ? .semibold : .regular)).foregroundStyle(Paint.text)
+                    Text(project.path).font(.system(size: 10.5)).foregroundStyle(Paint.secondary)
+                }
+                .lineLimit(1)
+                .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if isHovered {
+                    Button { model.close(project) } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Paint.secondary)
+                            .frame(width: 20, height: 20).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close project")
+                    .accessibilityLabel("Close \(project.name)")
+                } else if project.hasUnsavedChanges {
+                    Circle().fill(Paint.secondary).frame(width: 6, height: 6).frame(width: 20).help("Unsaved changes")
+                } else if isInFront {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Paint.accent).frame(width: 20)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 42)
+            .background(isInFront ? Paint.selected : isHovered ? Paint.hover : .clear, in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
+            .onTapGesture { model.switchTo(project) }
+            .onHover { isHovered = $0 }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isInFront ? [.isButton, .isSelected] : .isButton)
+        }
+    }
+}
+
+/// A project's initial on its own quiet color, so projects are told apart at a glance.
+private struct ProjectTile: View {
+    let project: Project
+
+    private static let hues = [Theme.accent, Theme.terminal[4], Theme.terminal[5], Theme.terminal[3], Theme.terminal[2], Theme.terminal[1]]
+
+    private var color: Color {
+        let sum = project.name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 9973 }
+        return Color(nsColor: Self.hues[sum % Self.hues.count])
+    }
+
+    var body: some View {
+        Text(project.name.first.map { String($0).uppercased() } ?? "·")
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(color)
+            .frame(width: 24, height: 24)
+            .background(color.opacity(0.16), in: .rect(cornerRadius: 7))
+            .accessibilityHidden(true)
     }
 }
 
@@ -554,7 +693,7 @@ private struct BottomPanel: View {
             .padding(.trailing, 14)
             .frame(height: 34)
             if panel == .terminal {
-                Host(view: model.terminal.view).onAppear { model.startTerminal() }
+                Host(view: model.terminal.view).id(model.project.id).onAppear { model.startTerminal() }
             } else {
                 Host(view: model.runner.output.scrollView)
             }

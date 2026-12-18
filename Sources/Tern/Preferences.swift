@@ -9,19 +9,31 @@ final class Preferences {
 
     var fontSize: CGFloat { didSet { defaults.set(Double(fontSize), forKey: "fontSize") } }
 
-    var folder: URL? {
-        get { defaults.string(forKey: "folder").map { URL(filePath: $0, directoryHint: .isDirectory) } }
-        set { defaults.set(newValue?.path, forKey: "folder") }
+    /// The tabs a project had open. Loose files are kept under the empty path.
+    struct Session: Codable {
+        var files: [String] = []
+        var active: String?
     }
 
-    var openFiles: [String] {
-        get { defaults.stringArray(forKey: "openFiles") ?? [] }
-        set { defaults.set(newValue, forKey: "openFiles") }
+    /// Folder paths of the open projects, in order.
+    var projects: [String] {
+        get { defaults.stringArray(forKey: "projects") ?? defaults.string(forKey: "folder").map { [$0] } ?? [] }
+        set { defaults.set(newValue, forKey: "projects") }
     }
 
-    var activeFile: String? {
-        get { defaults.string(forKey: "activeFile") }
-        set { defaults.set(newValue, forKey: "activeFile") }
+    var currentProject: String? {
+        get { defaults.string(forKey: "currentProject") ?? defaults.string(forKey: "folder") }
+        set { defaults.set(newValue, forKey: "currentProject") }
+    }
+
+    var sessions: [String: Session] {
+        get {
+            if let data = defaults.data(forKey: "sessions"), let stored = try? JSONDecoder().decode([String: Session].self, from: data) { return stored }
+            // Before there were projects, one list of files belonged to the one folder.
+            let files = defaults.stringArray(forKey: "openFiles") ?? []
+            return files.isEmpty ? [:] : [defaults.string(forKey: "folder") ?? "": Session(files: files, active: defaults.string(forKey: "activeFile"))]
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "sessions") }
     }
 
     /// Environments picked by hand, by the folder they were picked for.
