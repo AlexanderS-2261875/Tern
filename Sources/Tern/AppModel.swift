@@ -215,6 +215,13 @@ final class AppModel {
         terminal.start(in: folder ?? active?.url?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser)
     }
 
+    var canPreview: Bool { active?.language == .markdown }
+
+    func togglePreview() {
+        guard let active, canPreview else { return NSSound.beep() }
+        active.showsPreview.toggle()
+    }
+
     func hidePanel() {
         panel = nil
         // Give the keyboard back to the code.
@@ -288,7 +295,10 @@ final class AppModel {
     private func add(_ document: Document) {
         documents.append(document)
         document.editor.onChange = { [weak self, weak document] in
-            if let document { self?.scheduleCheck(document) }
+            if let document {
+                document.textVersion += 1
+                self?.scheduleCheck(document)
+            }
         }
         document.editor.onSelectionChange = { [weak self, weak document] in
             if let document { self?.highlightOccurrences(in: document) }

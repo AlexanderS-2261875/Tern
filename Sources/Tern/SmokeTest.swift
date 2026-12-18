@@ -318,6 +318,38 @@ enum SmokeTest {
         await pause(800)
         await shot("8-terminal", shots)
 
+        // The Markdown preview shows the file as a page and follows the text.
+        let notes = demo.appending(path: "notes.md")
+        try? "# Tern notes\n\nA *small* editor with a [link](https://example.org).\n\n- [x] preview\n- [ ] more\n\n| Key | Does |\n| --- | --- |\n| ⇧⌘M | Preview |\n\n```python\ndef greet(name):\n    return f\"Hello {name}\"  # friendly\n```\n\n> Quoted.\n"
+            .write(to: notes, atomically: true, encoding: .utf8)
+        let picture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try? picture.representation(using: .png, properties: [:])?.write(to: demo.appending(path: "pic.png"))
+        if let handle = try? FileHandle(forWritingTo: notes) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("\n<p align=\"center\"><img src=\"pic.png\" width=\"32\"></p>\n\n![Picture](./pic.png)\n".utf8))
+            try? handle.close()
+        }
+        model.open(notes)
+        await pause(300)
+        model.togglePreview()
+        await pause(1500)
+        func previewHTML() async -> String {
+            ((try? await MarkdownPreview.current?.callAsyncJavaScript("return document.getElementById('content').innerHTML", arguments: [:], in: nil, contentWorld: .page)) as? String) ?? ""
+        }
+        let page = await previewHTML()
+        check("markdown preview shows pictures beside the file", page.components(separatedBy: "src=\"data:image/png;base64,").count == 3)
+        check("markdown preview shows the page", page.contains("<h1 id=\"tern-notes\">") && page.contains("<table>") && page.contains("t-keyword"), page.prefix(200))
+        let notesView = model.active!.editor.textView
+        notesView.insertText("## Added while open\n\n", replacementRange: NSRange(location: 0, length: 0))
+        await pause(800)
+        check("markdown preview follows typing", await previewHTML().contains("Added while open"))
+        await shot("8a-markdown", shots)
+        model.togglePreview()
+        await pause(200)
+        check("markdown preview closes", MarkdownPreview.current?.window == nil)
+        for file in [notes, demo.appending(path: "pic.png")] { try? FileManager.default.removeItem(at: file) }
+
         // Search in all files finds text by its content.
         model.open(demo.appending(path: "ingest/load.py"))
         await pause(300)

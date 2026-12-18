@@ -47,6 +47,12 @@ Neither runs the code in the opened folder; pressing Run does.
 
 ⇧⌘F searches all files of the opened folder for a text, upper and lower case alike, and ⌘P opens a file by name.
 
+## Markdown
+
+⇧⌘M shows a Markdown file as a page beside its text, and follows what you type. Code blocks keep the editor's
+colors, pictures next to the file are shown, links to other files open them in Tern and web links open in the browser.
+Nothing in the page can run scripts.
+
 ## Terminal
 
 ⌘T opens a terminal under the editor, next to the program's output, and gives it the keyboard; ⌘T again hides it.

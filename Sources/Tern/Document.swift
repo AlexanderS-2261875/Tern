@@ -23,6 +23,10 @@ final class Document: Identifiable {
     var line = 1
     var column = 1
     var choice = EnvironmentChoice.none
+    /// Markdown files can show how they will read, beside the text.
+    var showsPreview = false
+    /// Goes up with every change to the text, for views that follow it.
+    var textVersion = 0
 
     /// Understands the Python in this file, once it has started.
     @ObservationIgnored var server: LanguageServer?

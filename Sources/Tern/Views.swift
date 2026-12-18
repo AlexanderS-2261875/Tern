@@ -16,7 +16,13 @@ struct ContentView: View {
                 // Without the sidebar, the window buttons sit where the first tab would.
                 TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
                 if let document = model.active {
-                    EditorHost(pane: document.editor.pane)
+                    HStack(spacing: 0) {
+                        EditorHost(pane: document.editor.pane).frame(maxWidth: .infinity)
+                        if document.showsPreview, document.language == .markdown {
+                            Paint.border.frame(width: 1)
+                            MarkdownPreview(model: model, document: document, version: document.textVersion).frame(maxWidth: .infinity)
+                        }
+                    }
                 } else {
                     Welcome(model: model)
                 }
@@ -62,6 +68,10 @@ private struct TopBar: View {
                 BarButton(title: "Run", symbol: "play.fill", isProminent: model.canRun) { model.run() }
                     .disabled(!model.canRun)
                     .help("Run the current file (⌘R)")
+            }
+            if model.canPreview {
+                BarButton(title: "Preview", symbol: "rectangle.righthalf.inset.filled", isOn: model.active?.showsPreview == true) { model.togglePreview() }
+                    .help("Show or hide the Markdown preview (⇧⌘M)")
             }
             BarButton(title: "Panel", symbol: "rectangle.bottomthird.inset.filled", isOn: model.panel != nil) {
                 if model.panel == nil { model.panel = .output } else { model.hidePanel() }
