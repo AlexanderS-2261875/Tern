@@ -16,7 +16,7 @@ it: allow it under System Settings › Privacy & Security › Open Anyway.
 ./build.sh
 ```
 
-This makes `Tern.app`; drag it to Applications to install it. Run the tests with `swift test`.
+This makes `.build/Tern.app` (open the folder with `open .build`); drag it to Applications to install it. Run the tests with `swift test`.
 
 ## Python and uv
 
