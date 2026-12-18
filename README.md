@@ -90,3 +90,7 @@ are checked as XML and JSON.
 - `Sources/Tern/SmokeTest.swift`: debug builds only; drives the real app and saves screenshots.
 
 To add a language, add a case to `Language` and a grammar to `Highlighter.swift`.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
