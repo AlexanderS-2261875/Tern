@@ -456,6 +456,45 @@ enum SmokeTest {
         check("closing a project returns to the other", model.projects.count == 1 && model.project === first && model.documents.count == firstTabs)
         try? FileManager.default.removeItem(at: shop)
 
+        // Plugins show up when the project uses their tool, and take the place of the file tree.
+        let compose = demo.appending(path: "compose.yaml")
+        check("no Docker plugin without Docker files", !model.plugins.isShown(.docker, in: model.folder))
+        try? "services:\n  db:\n    image: postgres:17\n".write(to: compose, atomically: true, encoding: .utf8)
+        check("Docker plugin appears with a compose file", model.plugins.isShown(.docker, in: model.folder))
+        model.plugins.selected = .docker
+        await pause(2500)
+        check("Docker plugin reports", model.plugins.statuses[.docker] != nil, "\(String(describing: model.plugins.statuses[.docker]?.note))")
+        print("     docker: \(model.plugins.statuses[.docker]?.note ?? "\(model.plugins.statuses[.docker]?.sections.count ?? 0) groups")")
+        await shot("11-plugin-docker", shots)
+        let sample = [
+            #"{"ID":"a","Names":"demo-db-1","Image":"postgres:17","State":"running","Status":"Up 2 hours","Ports":"0.0.0.0:5432->5432/tcp","Labels":"com.docker.compose.project=demo,com.docker.compose.project.working_dir=\#(demo.path)"}"#,
+            #"{"ID":"b","Names":"demo-web-1","Image":"demo-web","State":"exited","Status":"Exited (1) 3 minutes ago","Ports":"","Labels":"com.docker.compose.project=demo,com.docker.compose.project.working_dir=\#(demo.path)"}"#,
+            #"{"ID":"c","Names":"blog-web-1","Image":"nginx:alpine","State":"running","Status":"Up 1 day","Ports":"0.0.0.0:8080->80/tcp","Labels":"com.docker.compose.project=blog"}"#,
+        ].joined(separator: "\n")
+        model.plugins.preview(Plugin.docker.status(output: sample, succeeded: true, folder: model.folder), for: .docker)
+        await pause(500)
+        await shot("11b-plugin-docker-sample", shots)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(400)
+        await shot("11c-plugin-docker-dark", shots)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        model.plugins.selected = .tailscale
+        await pause(2500)
+        let devices = model.plugins.statuses[.tailscale]
+        print("     tailscale: \(devices?.note ?? "\(devices?.sections.map { "\($0.title) \($0.items.count)" } ?? [])")")
+        model.plugins.selected = .docker
+        let earlier = model.terminal.screen.visibleText
+        model.perform(.init("Echo", "terminal", .terminal("echo plugin-$((40+2))")), for: .docker)
+        for _ in 0..<60 where !model.terminal.screen.visibleText.contains("plugin-42") { await pause(100) }
+        check("a plugin action runs in the terminal", model.terminal.screen.visibleText.contains("plugin-42") && model.panel == .terminal, earlier)
+        model.hidePanel()
+        model.perform(.init("Copy", "doc.on.doc", .copy("tern-copied")), for: .docker)
+        check("a plugin action copies", NSPasteboard.general.string(forType: .string) == "tern-copied")
+        model.plugins.toggle(.docker, in: model.folder)
+        check("hiding a plugin returns to the files", !model.plugins.isShown(.docker, in: model.folder) && model.plugins.selected == nil)
+        model.plugins.toggle(.docker, in: model.folder)
+        try? FileManager.default.removeItem(at: compose)
+
         model.newDocument()
         let scratch = model.active!, view = scratch.editor.textView
         func type(_ text: String) {

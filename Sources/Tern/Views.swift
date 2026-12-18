@@ -147,7 +147,18 @@ private struct Sidebar: View {
     let model: AppModel
     @State private var selection: String?
 
+    /// The plugin in place of the file tree, unless it was hidden meanwhile.
+    private var plugin: Plugin? { model.plugins.selected.flatMap { model.plugins.isShown($0, in: model.folder) ? $0 : nil } }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if let plugin { PluginPanel(model: model, plugin: plugin) } else { files }
+            if !model.plugins.shown(in: model.folder).isEmpty || plugin != nil { PluginStrip(model: model) }
+            if !model.projects.isEmpty { ProjectSwitcher(model: model) }
+        }
+    }
+
+    private var files: some View {
         List(selection: $selection) {
             if let folder = model.folder {
                 Section(folder.lastPathComponent) {
@@ -171,9 +182,6 @@ private struct Sidebar: View {
         .onKeyPress(.rightArrow) { expand(true) }
         .onKeyPress(.leftArrow) { expand(false) }
         .onChange(of: model.active?.url) { _, url in if let url { selection = url.path } }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !model.projects.isEmpty { ProjectSwitcher(model: model) }
-        }
         .overlay {
             if model.folder == nil {
                 Button("Open Folder…") { model.openPanel() }

@@ -104,6 +104,7 @@ final class AppModel {
 
     let python = PythonSupport()
     let runner = Runner()
+    let plugins = PluginCenter()
     var terminal: TerminalSession { project.terminal }
     let preferences = Preferences.shared
 

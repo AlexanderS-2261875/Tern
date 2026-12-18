@@ -51,6 +51,19 @@ Neither runs the code in the opened folder; pressing Run does.
 
 Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
 
+## Plugins
+
+Small panels for the tools that live beside the code. Each one asks the tool's own command line program how things stand and offers the everyday actions; nothing is sent anywhere by Tern itself.
+
+| Plugin | Appears when | Shows | Actions |
+| --- | --- | --- | --- |
+| Docker | the project has a `Dockerfile` or compose file | containers, this project's first | start, stop, restart, logs, shell, open a port, compose up and down |
+| Supabase | the project has `supabase/config.toml` | the local stack's addresses and keys | start, stop, open Studio, copy |
+| Vercel | the project has `vercel.json` or `.vercel` | the linked project and account | deploy a preview or to production, list deployments, pull environment variables |
+| Tailscale | Tailscale is installed | your devices and whether they are online | copy address or name, connect with SSH |
+
+The buttons above the project switcher change the sidebar between the files and a plugin. The ··· button there, or View > Plugins, shows or hides each one. Actions that take a while or ask questions, such as a deploy, are typed into the project's terminal so you can follow them.
+
 ## Markdown
 
 ⇧⌘M shows a Markdown file as a page beside its text, and follows what you type. Code blocks keep the editor's

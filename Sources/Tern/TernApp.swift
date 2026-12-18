@@ -93,6 +93,11 @@ private struct EditorCommands: Commands {
             Button("Next Tab") { model.activateNeighbor(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Previous Tab") { model.activateNeighbor(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
             Divider()
+            Menu("Plugins") {
+                ForEach(Plugin.allCases) { plugin in
+                    Toggle(plugin.title, isOn: Binding { model.plugins.isShown(plugin, in: model.folder) } set: { _ in model.plugins.toggle(plugin, in: model.folder) })
+                }
+            }
             Button("Projects…") { model.showsProjects.toggle() }.keyboardShortcut("p", modifiers: [.command, .shift])
             Button("Next Project") { model.switchToNeighbor(1) }.keyboardShortcut("]", modifiers: [.command, .option]).disabled(model.projects.count < 2)
             Button("Previous Project") { model.switchToNeighbor(-1) }.keyboardShortcut("[", modifiers: [.command, .option]).disabled(model.projects.count < 2)

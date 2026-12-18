@@ -42,6 +42,12 @@ final class Preferences {
         set { defaults.set(newValue, forKey: "manualEnvironments") }
     }
 
+    /// Plugins shown or hidden by hand, by name.
+    var plugins: [String: Bool] {
+        get { defaults.dictionary(forKey: "plugins") as? [String: Bool] ?? [:] }
+        set { defaults.set(newValue, forKey: "plugins") }
+    }
+
     private init() {
         let stored = defaults.double(forKey: "fontSize")
         fontSize = stored > 0 ? stored : 13
