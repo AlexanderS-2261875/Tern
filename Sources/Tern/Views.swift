@@ -15,7 +15,9 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 // Without the sidebar, the window buttons sit where the first tab would.
                 TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
-                if let document = model.active {
+                if let viewer = model.active?.viewer {
+                    ImageHost(pane: viewer.pane)
+                } else if let document = model.active {
                     HStack(spacing: 0) {
                         EditorHost(pane: document.editor.pane).frame(maxWidth: .infinity)
                         if document.showsPreview, document.language == .markdown {
@@ -29,7 +31,9 @@ struct ContentView: View {
                 if let panel = model.panel {
                     BottomPanel(model: model, panel: panel, height: $outputHeight)
                 }
-                if let document = model.active {
+                if let viewer = model.active?.viewer {
+                    ImageBar(viewer: viewer)
+                } else if let document = model.active {
                     StatusBar(model: model, document: document)
                 }
             }
@@ -647,6 +651,72 @@ private struct EnvironmentMenu: View {
 }
 
 // MARK: Status bar
+
+/// Under a picture: what it is, the pixel under the pointer, and how it is shown.
+private struct ImageBar: View {
+    @Bindable var viewer: ImageViewer
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let pixels = viewer.pixels {
+                Text(verbatim: "\(Int(pixels.width)) × \(Int(pixels.height))").monospacedDigit()
+                Text(viewer.bytes.formatted(.byteCount(style: .file))).foregroundStyle(Paint.tertiary)
+                if viewer.frames > 1 { Text("\(viewer.frames) frames").foregroundStyle(Paint.tertiary) }
+            }
+            if let probe = viewer.probe {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3).fill(Color(hex: probe.color)).frame(width: 11, height: 11)
+                        .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Paint.strongBorder) }
+                    Text(probe.color).font(.system(size: 11, design: .monospaced))
+                    Text(verbatim: "\(probe.x), \(probe.y)").monospacedDigit().foregroundStyle(Paint.tertiary)
+                }
+                .padding(.leading, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Color under the pointer: \(probe.color)")
+            }
+            Spacer()
+            Menu {
+                Picker("Background", selection: $viewer.backdrop) {
+                    ForEach(ImageViewer.Backdrop.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: "checkerboard.rectangle").padding(.horizontal, 6).frame(height: 20).contentShape(.rect).modifier(HoverLift(plate: true))
+            }
+            .help("Background behind see-through pictures")
+            .accessibilityLabel("Background")
+            Menu {
+                Button("Zoom to Fit") { viewer.fit() }.keyboardShortcut("0")
+                Divider()
+                ForEach([0.25, 0.5, 1, 2, 4, 8, 16], id: \.self) { scale in
+                    Button("\(Int(scale * 100))%") { viewer.zoom(to: scale) }
+                }
+            } label: {
+                Text(viewer.zoom, format: .percent.precision(.fractionLength(0))).monospacedDigit().padding(.horizontal, 6).frame(height: 20).contentShape(.rect)
+                    .modifier(HoverLift(plate: true))
+            }
+            .help("Zoom: ⌘+ and ⌘−, pinch, or ⌘ with the scroll wheel. Double-click for actual size")
+            .accessibilityLabel("Zoom")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .font(.system(size: 11))
+        .foregroundStyle(Paint.secondary)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(height: 30)
+    }
+}
+
+private extension Color {
+    /// A web color such as #1A2B3C, with two more digits for see-through.
+    init(hex: String) {
+        let digits = hex.dropFirst(), value = UInt64(digits, radix: 16) ?? 0
+        let rgb = digits.count == 8 ? value >> 8 : value, alpha = digits.count == 8 ? Double(value & 0xFF) / 255 : 1
+        self.init(.sRGB, red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255, opacity: alpha)
+    }
+}
 
 private struct StatusBar: View {
     let model: AppModel

@@ -495,6 +495,81 @@ enum SmokeTest {
         model.plugins.toggle(.docker, in: model.folder)
         try? FileManager.default.removeItem(at: compose)
 
+        // Pictures open in the viewer instead of as text.
+        let pictures = demo.appending(path: "pictures")
+        try? FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: true)
+        func drawing(_ size: Int, _ paint: (CGContext) -> Void) -> CGImage {
+            let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            paint(context)
+            return context.makeImage()!
+        }
+        func store(_ images: [CGImage], _ name: String, _ type: String) -> URL {
+            let url = pictures.appending(path: name)
+            let destination = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, images.count, nil)!
+            for image in images { CGImageDestinationAddImage(destination, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]] as CFDictionary) }
+            CGImageDestinationFinalize(destination)
+            return url
+        }
+        let sprite = store([drawing(16) { context in
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: 8, width: 8, height: 8))
+            context.setFillColor(CGColor(srgbRed: 0.06, green: 0.55, blue: 0.55, alpha: 1))
+            context.fillEllipse(in: CGRect(x: 6, y: 1, width: 9, height: 9))
+        }], "sprite.png", "public.png")
+        let photo = store([drawing(1600) { context in
+            let colors = [CGColor(srgbRed: 0.05, green: 0.2, blue: 0.3, alpha: 1), CGColor(srgbRed: 0.95, green: 0.6, blue: 0.3, alpha: 1)] as CFArray
+            context.drawLinearGradient(CGGradient(colorsSpace: nil, colors: colors, locations: nil)!, start: .zero, end: CGPoint(x: 1600, y: 1600), options: [])
+            context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.9))
+            context.fillEllipse(in: CGRect(x: 1000, y: 1000, width: 300, height: 300))
+        }], "photo.jpg", "public.jpeg")
+        let moving = store((0..<3).map { step in drawing(64) { context in
+            context.setFillColor(CGColor(srgbRed: 0.06, green: 0.55, blue: 0.55, alpha: 1))
+            context.fill(CGRect(x: step * 20, y: 20, width: 20, height: 20))
+        } }, "moving.gif", "com.compuserve.gif")
+        let vector = pictures.appending(path: "logo.svg")
+        try? ##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect x="10" y="10" width="100" height="60" rx="14" fill="#0F8B8D"/><circle cx="60" cy="40" r="18" fill="#fff"/></svg>"##.write(to: vector, atomically: true, encoding: .utf8)
+        let icon = URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "Support/icon.png")
+        model.open(sprite)
+        await pause(600)
+        let small = model.active?.viewer
+        check("a picture opens in the viewer", small?.pixels == CGSize(width: 16, height: 16), "\(String(describing: small?.pixels))")
+        check("a small picture is not blown up", small?.zoom == 1 && small?.isFitted == true, "\(String(describing: small?.zoom))")
+        small?.zoom(to: 16)
+        await pause(300)
+        check("zooming in", small?.zoom == 16 && small?.isFitted == false, "\(String(describing: small?.zoom))")
+        await shot("12-image-pixels", shots)
+        model.changeFontSize(by: -1)
+        check("⌘− zooms out a step", small?.zoom == 12, "\(String(describing: small?.zoom))")
+        model.changeFontSize(by: nil)
+        check("⌘0 fits again", small?.zoom == 1 && small?.isFitted == true, "\(String(describing: small?.zoom))")
+        check("saving a picture writes nothing", model.save(model.active!) && (try? Data(contentsOf: sprite).count) ?? 0 > 60)
+        model.open(photo)
+        await pause(600)
+        let large = model.active?.viewer
+        check("a large picture is fitted", (large?.zoom ?? 1) < 1 && large?.isFitted == true, "\(String(describing: large?.zoom))")
+        await shot("12b-image-photo", shots)
+        model.open(moving)
+        await pause(300)
+        check("a GIF knows its frames", model.active?.viewer?.frames == 3, "\(String(describing: model.active?.viewer?.frames))")
+        let firstFrame = model.active?.viewer?.pane.currentImage
+        await pause(700)
+        check("a GIF moves", model.active?.viewer?.pane.currentImage !== firstFrame)
+        model.open(vector)
+        await pause(400)
+        check("an SVG opens", model.active?.viewer?.pixels == CGSize(width: 480, height: 320), "\(String(describing: model.active?.viewer?.pixels))")
+        await shot("12c-image-svg", shots)
+        model.open(icon)
+        await pause(400)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(400)
+        await shot("12d-image-icon-dark", shots)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        model.active?.viewer?.copy()
+        check("copying a picture", NSPasteboard.general.canReadObject(forClasses: [NSImage.self]))
+        try? drawing(8) { $0.setFillColor(.black); $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }.pngData?.write(to: sprite)
+        for document in model.documents where document.viewer != nil { model.close(document) }
+        try? FileManager.default.removeItem(at: pictures)
+
         model.newDocument()
         let scratch = model.active!, view = scratch.editor.textView
         func type(_ text: String) {
@@ -526,5 +601,8 @@ enum SmokeTest {
         await shot("7-big", shots)
         try? FileManager.default.removeItem(at: big)
     }
+}
+private extension CGImage {
+    var pngData: Data? { NSBitmapImageRep(cgImage: self).representation(using: .png, properties: [:]) }
 }
 #endif

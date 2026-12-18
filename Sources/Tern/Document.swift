@@ -36,6 +36,8 @@ final class Document: Identifiable {
     @ObservationIgnored private var hasBOM = false
     @ObservationIgnored private var diskDate: Date?
     @ObservationIgnored private(set) lazy var editor = EditorController(document: self)
+    /// Set for a picture, which is looked at instead of edited.
+    @ObservationIgnored private(set) var viewer: ImageViewer?
 
     var name: String { url?.lastPathComponent ?? "Untitled" }
 
@@ -53,6 +55,14 @@ final class Document: Identifiable {
         self.url = url
         savedText = ""
         language = .plain
+        if ImageViewer.opens(url) {
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw CocoaError(.fileReadNoPermission) }
+            diskDate = Self.modificationDate(of: url)
+            let viewer = ImageViewer(url: url)
+            viewer.load()
+            self.viewer = viewer
+            return
+        }
         savedText = try read(url)
         language = .detect(filename: url.lastPathComponent, content: savedText)
     }
@@ -115,6 +125,11 @@ final class Document: Identifiable {
     }
 
     func reloadIfChanged() {
+        if let viewer {
+            guard changedOnDisk, let url else { return }
+            diskDate = Self.modificationDate(of: url)
+            return viewer.load()
+        }
         guard changedOnDisk, !isDirty, let url, let text = try? read(url) else { return }
         savedText = text
         editor.replaceAll(with: text)

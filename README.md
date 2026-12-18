@@ -64,6 +64,16 @@ Small panels for the tools that live beside the code. Each one asks the tool's o
 
 The buttons above the project switcher change the sidebar between the files and a plugin. The ··· button there, or View > Plugins, shows or hides each one. Actions that take a while or ask questions, such as a deploy, are typed into the project's terminal so you can follow them.
 
+## Pictures
+
+A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP, icons, SVG and PDF.
+
+- Pinch, ⌘-scroll, or ⌘+ and ⌘− to zoom; ⌘0 fits it again and a double-click switches between fitting and actual size
+- Drag to move around. At 100% one pixel of the picture is one pixel of the screen, and close up every pixel stays a sharp square
+- The status bar shows the size in pixels, the file size, and the color and position of the pixel under the pointer
+- See-through parts show a checkerboard; choose white or black instead from the status bar
+- Animated GIFs play, and a picture that changes on disk is shown again by itself
+
 ## Markdown
 
 ⇧⌘M shows a Markdown file as a page beside its text, and follows what you type. Code blocks keep the editor's

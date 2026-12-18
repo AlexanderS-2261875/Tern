@@ -437,7 +437,10 @@ final class AppModel {
         rememberFiles()
         updateChoice(document)
         scheduleCheck(document, delay: .zero)
-        DispatchQueue.main.async { document.editor.textView.window?.makeFirstResponder(document.editor.textView) }
+        DispatchQueue.main.async {
+            let view: NSView = document.viewer?.pane ?? document.editor.textView
+            view.window?.makeFirstResponder(view)
+        }
     }
 
     func activateNeighbor(_ offset: Int) {
@@ -483,6 +486,8 @@ final class AppModel {
 
     @discardableResult
     func save(_ document: Document, as newLocation: Bool = false) -> Bool {
+        // A picture is never changed here, so there is nothing to write.
+        if document.viewer != nil { return true }
         var destination = document.url
         if destination == nil || newLocation {
             let panel = NSSavePanel()
@@ -519,6 +524,10 @@ final class AppModel {
     }
 
     func changeFontSize(by delta: CGFloat?) {
+        // On a picture the same keys zoom.
+        if let viewer = active?.viewer {
+            return delta.map { $0 > 0 ? viewer.zoomIn() : viewer.zoomOut() } ?? viewer.fit()
+        }
         preferences.fontSize = delta.map { min(32, max(9, preferences.fontSize + $0)) } ?? 13
         active?.editor.setFontSize(preferences.fontSize)
     }
