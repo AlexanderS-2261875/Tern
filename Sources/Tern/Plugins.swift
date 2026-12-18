@@ -222,6 +222,8 @@ struct PluginPanel: View {
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A scroll view that reaches the title bar draws its rows lower than where they take the pointer.
+        .padding(.top, 1)
         // Looks again every few seconds while the panel is in view.
         .task(id: "\(plugin.id) \(model.folder?.path ?? "")") {
             while !Task.isCancelled {
