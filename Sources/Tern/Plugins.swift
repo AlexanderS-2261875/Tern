@@ -248,6 +248,24 @@ struct PluginPanel: View {
         @State private var isHovered = false
 
         var body: some View {
+            Group {
+                if item.actions.isEmpty {
+                    content
+                } else {
+                    // The whole row opens its actions, not only the dots at the end.
+                    Menu { actions } label: { content }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("Actions for \(item.title)")
+                }
+            }
+            .onHover { isHovered = $0 }
+            .contextMenu { actions }
+            .help(item.detail)
+        }
+
+        private var content: some View {
             HStack(spacing: 8) {
                 Circle().fill(color).frame(width: 7, height: 7).opacity(item.state == nil ? 0 : 1)
                 VStack(alignment: .leading, spacing: 1) {
@@ -258,24 +276,14 @@ struct PluginPanel: View {
                 .truncationMode(.middle)
                 Spacer(minLength: 2)
                 if !item.actions.isEmpty {
-                    Menu { actions } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(Paint.secondary).frame(width: 22, height: 22).contentShape(.rect)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .opacity(isHovered ? 1 : 0.45)
-                    .accessibilityLabel("Actions for \(item.title)")
+                    Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(Paint.secondary).frame(width: 22, height: 22)
+                        .opacity(isHovered ? 1 : 0.45)
                 }
             }
             .padding(.horizontal, 6)
-            .frame(minHeight: 36)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
             .background(isHovered ? Paint.hover : .clear, in: .rect(cornerRadius: 7))
             .contentShape(.rect)
-            .onHover { isHovered = $0 }
-            .contextMenu { actions }
-            .help(item.detail)
         }
 
         @ViewBuilder private var actions: some View {
