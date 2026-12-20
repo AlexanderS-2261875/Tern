@@ -54,6 +54,10 @@ None of these run the code in the opened folder; pressing Run does.
 
 Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
 
+## Windows
+
+Drag a tab out of its window, or a file out of the tree, and it opens in a window of its own, with all the same tools. ⌥⌘N does the same for the tab in front, and so does a right click. Drag a tab onto another window to move it there. A file is open in one window at a time. Closing a detached window closes its files, asking about unsaved changes first; these windows are not reopened the next time.
+
 ## Plugins
 
 Small panels for the tools that live beside the code. Each one asks the tool's own command line program how things stand and offers the everyday actions; nothing is sent anywhere by Tern itself.

@@ -738,21 +738,6 @@ final class MarkupLayer: NSView, NSTextFieldDelegate {
 }
 
 /// Puts a document's PDF in the window. Each document keeps its own pane, with its place and history.
-struct PDFHost: NSViewRepresentable {
-    let pane: PDFPane
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ host: NSView, context: Context) {
-        guard pane.superview !== host else { return }
-        host.subviews.forEach { $0.removeFromSuperview() }
-        pane.frame = host.bounds
-        pane.autoresizingMask = [.width, .height]
-        host.addSubview(pane)
-        DispatchQueue.main.async { pane.window?.makeFirstResponder(pane.view) }
-    }
-}
-
 /// The tools above the pages.
 struct PDFToolbar: View {
     @Bindable var viewer: PDFViewer

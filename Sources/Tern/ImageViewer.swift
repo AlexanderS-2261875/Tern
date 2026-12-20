@@ -428,19 +428,3 @@ private final class CheckerView: NSView {
     private static let light = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.20, alpha: 1) : NSColor(white: 1, alpha: 1) }
     private static let dark = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.92, alpha: 1) }
 }
-
-/// Puts a document's picture in the window. Each document keeps its own pane, with its zoom and place.
-struct ImageHost: NSViewRepresentable {
-    let pane: ImagePane
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ host: NSView, context: Context) {
-        guard pane.superview !== host else { return }
-        host.subviews.forEach { $0.removeFromSuperview() }
-        pane.frame = host.bounds
-        pane.autoresizingMask = [.width, .height]
-        host.addSubview(pane)
-        DispatchQueue.main.async { pane.window?.makeFirstResponder(pane) }
-    }
-}

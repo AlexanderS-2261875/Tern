@@ -10,7 +10,11 @@ enum SmokeTest {
         let variables = ProcessInfo.processInfo.environment
         guard let demo = variables["TERN_SMOKE"], let shots = variables["TERN_SHOTS"] else { return }
         Task {
-            await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            if variables["TERN_ONLY"] == "windows" {
+                await runWindows(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else {
+                await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            }
             exit(0)
         }
     }
@@ -333,6 +337,142 @@ enum SmokeTest {
         scripted.editor.assist.dismiss()
         model.showsOutput = false
         for name in ["helper.py", "main.py", "script.py"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+    }
+
+    /// Drags a tab out into its own window, works in both, and puts it back.
+    private static func runWindows(_ model: AppModel, demo: URL, shots: URL) async {
+        guard let workspace = model.workspace else { return check("has a workspace", false) }
+        let folder = demo.appending(path: "windows")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = ["first.py", "second.md", "third.txt"].map { folder.appending(path: $0).standardizedFileURL }
+        for file in files { try? "one\n".write(to: file, atomically: true, encoding: .utf8) }
+        await pause(1500)
+        model.open(folder)
+        for file in files { model.open(file) }
+        await pause(1000)
+
+        let first = model.documents[0]
+        model.activate(first)
+        await pause(300)
+        first.editor.textView.insertText("edited ", replacementRange: NSRange(location: 0, length: 0))
+        workspace.moveToNewWindow(first, at: NSPoint(x: 500, y: 700))
+        await pause(1500)
+        guard let second = workspace.others.first, let window = second.window else { return check("a new window opens", false, workspace.others.count) }
+        check("a new window opens", window.isVisible && window !== model.window)
+        check("the tab moved", second.documents.map(\.name) == ["first.py"] && model.documents.map(\.name) == ["second.md", "third.txt"],
+              "\(second.documents.map(\.name)) \(model.documents.map(\.name))")
+        check("it appears where it was dropped", abs(window.frame.minX - 340) < 2, window.frame)
+        check("the editor is in the new window", first.editor.textView.window === window)
+        // Started from a script the app may not be let to the front, so say what AppKit would.
+        func focus(_ window: NSWindow?) { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
+        focus(model.window)
+        check("menus follow the main window", workspace.front === model)
+        focus(window)
+        check("menus follow the new window", workspace.front === second)
+        first.editor.textView.undoManager?.undo()
+        await pause(100)
+        check("undo history comes along", first.editor.text == "one\n" && !first.isDirty, first.editor.text)
+        first.editor.textView.insertText("kept ", replacementRange: NSRange(location: 0, length: 0))
+        await pause(100)
+        check("saves from the new window", second.save(first) && (try? String(contentsOf: files[0], encoding: .utf8))?.hasPrefix("kept ") == true)
+
+        model.window?.makeKeyAndOrderFront(nil)
+        await pause(300)
+        model.open(files[0])
+        await pause(300)
+        check("opening it again makes no second copy", model.documents.count == 2 && second.active === first, model.documents.map(\.name))
+
+        workspace.openInNewWindow(files[1], from: model, at: NSPoint(x: 900, y: 650))
+        await pause(1500)
+        check("a second file gets a third window", workspace.others.count == 2 && model.documents.map(\.name) == ["third.txt"], workspace.others.count)
+
+        await shot("14-main-window", shots)
+        for (index, other) in workspace.others.enumerated() {
+            guard let view = other.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "14-window-\(index).png"))
+        }
+
+        // A real drag of the only tab left, out of the main window.
+        func drag(_ window: NSWindow, _ from: NSPoint, _ to: NSPoint) async {
+            func post(_ type: NSEvent.EventType, _ place: NSPoint) {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            post(.leftMouseDown, from)
+            await pause(100)
+            for step in 1...8 {
+                let t = CGFloat(step) / 8
+                post(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+                await pause(40)
+            }
+            post(.leftMouseUp, to)
+            await pause(1500)
+        }
+        guard let main = model.window else { return check("the main window is known", false) }
+        NSApp.activate()
+        main.makeKeyAndOrderFront(nil)
+        await pause(500)
+        let before = main.frame
+        let tab = NSPoint(x: model.sidebarWidth + 50, y: main.frame.height - 26)
+        await drag(main, tab, NSPoint(x: tab.x + 200, y: tab.y - 300))
+        check("dragging a tab down opens it in a window", workspace.others.count == 3 && model.documents.isEmpty, "\(workspace.others.count) \(model.documents.map(\.name))")
+        check("the drag did not move the main window", main.frame == before, main.frame)
+
+        if let third = workspace.others.last, let document = third.documents.first {
+            workspace.move(document, to: model)
+            await pause(800)
+            check("a tab can go back, closing the empty window", model.documents.map(\.name) == ["third.txt"] && workspace.others.count == 2, workspace.others.count)
+        }
+        window.standardWindowButton(.closeButton)?.performClick(nil)
+        await pause(800)
+        check("the close button closes only that window", workspace.others.count == 1 && !window.isVisible && model.window?.isVisible == true, workspace.others.count)
+        workspace.others.first?.window?.performClose(nil)
+        await pause(800)
+        check("closing loses no window state", workspace.others.isEmpty && workspace.front === model, workspace.others.count)
+        // A file from the tree. The system's drag cannot be scripted, so: a click, then where a drag would end.
+        main.makeKeyAndOrderFront(nil)
+        await pause(300)
+        let row = NSPoint(x: 60, y: main.frame.height - 71)
+        await drag(main, row, row)
+        check("a click in the tree still opens the file", model.active?.name == "first.py", model.active?.name ?? "")
+        let count = workspace.others.count
+        workspace.drop(files[0], from: model, at: main.convertPoint(toScreen: row))
+        check("let go over the tree, nothing happens", workspace.others.count == count)
+        workspace.drop(files[0], from: model, at: NSPoint(x: main.frame.midX, y: main.frame.midY))
+        await pause(1200)
+        check("let go over the content, it opens in a window", workspace.others.count == count + 1 && workspace.others.last?.documents.map(\.name) == ["first.py"],
+              workspace.others.map { $0.documents.map(\.name) })
+        workspace.others.last?.window?.performClose(nil)
+        await pause(800)
+
+        // A PDF keeps its tools in a window of its own.
+        let paper = folder.appending(path: "paper.pdf").standardizedFileURL
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        if let context = CGContext(paper as CFURL, mediaBox: &box, nil) {
+            context.beginPDFPage(nil)
+            context.fill([CGRect(x: 60, y: 700, width: 300, height: 20)])
+            context.endPDFPage()
+            context.closePDF()
+        }
+        model.open(paper)
+        await pause(1200)
+        if let document = model.active, let viewer = document.pdf {
+            workspace.moveToNewWindow(document)
+            await pause(1500)
+            let other = workspace.others.last
+            check("a PDF moves with its pages", other?.window != nil && viewer.pane.window === other?.window && viewer.pageCount == 1,
+                  "others \(workspace.others.count), window \(String(describing: other?.window)), pane \(String(describing: viewer.pane.window)), main \(String(describing: model.window)), pages \(viewer.pageCount)")
+            viewer.choose(.highlight)
+            if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                await pause(500)
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "14-pdf-window.png"))
+            }
+        } else {
+            check("a PDF opens", false)
+        }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private static func run(_ model: AppModel, demo: URL, shots: URL) async {

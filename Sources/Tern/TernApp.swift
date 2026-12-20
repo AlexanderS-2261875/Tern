@@ -8,19 +8,28 @@ struct TernApp: App {
 
     var body: some Scene {
         Window("Tern", id: "main") {
-            ContentView(model: delegate.model)
+            ContentView(model: delegate.workspace.main)
                 .frame(minWidth: 640, minHeight: 400)
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
             SidebarCommands()
-            EditorCommands(model: delegate.model)
+            EditorCommands(workspace: delegate.workspace)
         }
+        // One window for each file dragged out.
+        WindowGroup("Tern", id: "file", for: UUID.self) { id in
+            DetachedWindow(workspace: delegate.workspace, id: id.wrappedValue)
+        }
+        .defaultSize(width: 900, height: 680)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .commandsRemoved()
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel()
+    let workspace = Workspace()
+    private var model: AppModel { workspace.main }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Writing to a program that already quit must not take the editor down.
@@ -33,29 +42,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) { SmokeTest.startIfRequested(model) }
     #endif
 
-    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(model.open) }
+    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach { workspace.front.open($0) } }
 
-    func applicationDidBecomeActive(_ notification: Notification) { model.diskChanged() }
+    func applicationDidBecomeActive(_ notification: Notification) { workspace.diskChanged() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.confirmQuit() ? .terminateNow : .terminateCancel
+        workspace.confirmQuit() ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) { 
-        model.runner.stop()
-        model.stopTerminals()
-        model.python.stopAll()
+        workspace.stop()
     }
 }
 
 private struct EditorCommands: Commands {
-    @Bindable var model: AppModel
+    let workspace: Workspace
+    /// The window in front.
+    private var model: AppModel { workspace.front }
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Tern") { showAbout() }
+        }
         CommandGroup(replacing: .newItem) {
             Button("New File") { model.newDocument() }.keyboardShortcut("n")
             Button("Open…") { model.openPanel() }.keyboardShortcut("o")
             Button("Open by Name…") { model.palette = .files }.keyboardShortcut("p").disabled(model.folder == nil)
+            Button("Move Tab to New Window") { model.active.map { workspace.moveToNewWindow($0) } }
+                .keyboardShortcut("n", modifiers: [.command, .option]).disabled(model.active == nil || (!model.isMain && model.allDocuments.count == 1))
         }
         CommandGroup(replacing: .saveItem) {
             Button("Close Tab") { model.active.map(model.close) }.keyboardShortcut("w").disabled(model.active == nil)
@@ -139,6 +153,17 @@ private struct EditorCommands: Commands {
     }
 
     private var isPython: Bool { model.active?.language == .python }
+
+    private func showAbout() {
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        centered.paragraphSpacing = 6
+        let credits = NSAttributedString(
+            string: "Alexander Schmitt 2026\n“Our common enemy is time, and if you waste mine, then you are my enemy.”",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: centered])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.activate()
+    }
 
     private func send(_ action: Selector) { NSApp.sendAction(action, to: nil, from: nil) }
 
