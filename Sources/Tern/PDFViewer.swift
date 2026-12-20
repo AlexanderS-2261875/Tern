@@ -369,6 +369,30 @@ final class PDFPane: NSView {
         needsLayout = true
     }
 
+    // MARK: Keys
+
+    /// Taken here, before the menus, which do not reliably reach a view like this one.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // Only with the keyboard in this PDF, and not while typing into it.
+        guard let focus = window?.firstResponder as? NSView, focus.isDescendant(of: self), !(focus is NSText),
+              let key = event.charactersIgnoringModifiers?.lowercased() else { return super.performKeyEquivalent(with: event) }
+        if key == "z", modifiers == .command {
+            viewer.undo()
+        } else if key == "z", modifiers == [.command, .shift] {
+            viewer.redo()
+        } else if modifiers == [.command, .shift], let tool = PDFViewer.Tool.allCases.first(where: { $0.key.map(String.init) == key }) {
+            viewer.toggle(tool)
+        } else {
+            return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    /// Edit > Undo and Redo, chosen with the pointer.
+    @objc func undo(_ sender: Any?) { viewer.undo() }
+    @objc func redo(_ sender: Any?) { viewer.redo() }
+
     func thumbnailsChanged() { needsLayout = true }
     func toolChanged() { layerView.toolChanged() }
     func finishTyping() { layerView.finishTyping() }
