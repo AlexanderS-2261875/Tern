@@ -511,6 +511,14 @@ enum SmokeTest {
                 func scales(_ layer: CALayer?) -> [CGFloat] { (layer.map { [$0.contentsScale] + ($0.sublayers ?? []).flatMap(scales) } ?? []) }
                 let seen = Set(scales(viewer.pane.layer))
                 print("     layer scales in the PDF pane: \(seen.sorted()), window scale \(viewer.pane.window?.backingScaleFactor ?? 0)")
+                viewer.zoom(to: 3)
+                viewer.pane.view.go(to: NSRect(x: 60, y: 560, width: 260, height: 200), on: page)
+                await pause(1200)
+                func effects(_ layer: CALayer) -> [CGFloat] {
+                    (String(describing: type(of: layer)).hasSuffix("AnnotationEffect") ? [layer.contentsScale] : []) + (layer.sublayers ?? []).flatMap(effects)
+                }
+                let marks = viewer.pane.view.layer.map(effects) ?? []
+                check("marks are drawn at the zoom, as the pages are", !marks.isEmpty && marks.allSatisfy { $0 >= 5.9 }, marks)
                 viewer.zoom(to: 2)
                 await pause(600)
                 let after = Set(scales(viewer.pane.layer))

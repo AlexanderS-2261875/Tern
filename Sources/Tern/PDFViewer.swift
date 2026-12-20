@@ -406,16 +406,27 @@ final class PDFPane: NSView {
             guard let self else { return }
             fixesScale = false
             guard let scale = window?.backingScaleFactor else { return }
+            // PDFKit draws the pages again at the zoom, but not the marks on them, which would stay soft.
+            let zoomed = min(scale * max(1, view.scaleFactor), 16)
             func fix(_ layer: CALayer) {
-                if layer.contentsScale < scale {
-                    layer.contentsScale = scale
+                let wanted = String(describing: type(of: layer)).hasSuffix("AnnotationEffect") ? zoomed : scale
+                if layer.contentsScale < wanted || (wanted == zoomed && abs(layer.contentsScale - wanted) > 0.01) {
+                    layer.contentsScale = wanted
                     layer.setNeedsDisplay()
                 }
                 layer.sublayers?.forEach(fix)
             }
             [view, thumbnails].compactMap(\.layer).forEach(fix)
         }
+        // PDFKit makes some of its layers a moment after a zoom.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, window != nil else { return }
+            let before = zoomedOnce
+            zoomedOnce = view.scaleFactor
+            if before != zoomedOnce { fixScale() }
+        }
     }
+    private var zoomedOnce: CGFloat = 0
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
