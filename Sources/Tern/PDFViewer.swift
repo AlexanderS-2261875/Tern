@@ -132,6 +132,19 @@ final class PDFViewer {
         report()
     }
 
+    /// A new pane for the same document, kept at the same page and zoom. PDFKit's view does not reliably draw after
+    /// being moved to another window, so a tab that moves gets a view that never was anywhere else.
+    func rebuild() {
+        guard let document = pdf else { return }
+        let (current, scale, fitted) = (page, pane.view.scaleFactor, pane.view.autoScales)
+        pane.layerView.forgetAll()
+        pane.view.document = nil
+        pane = PDFPane(viewer: self)
+        pane.show(document)
+        if !fitted { pane.view.scaleFactor = scale }
+        pane.startAt(page: current)
+    }
+
     func write(to destination: URL) throws {
         pane.finishTyping()
         // Built in memory first: PDFKit reads pages from the file it would be overwriting.

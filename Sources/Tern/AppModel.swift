@@ -252,6 +252,7 @@ final class AppModel {
               let index = owner.documents.firstIndex(where: { $0 === document }) else { return }
         checks.removeValue(forKey: document.id)?.cancel()
         document.editor.assist.dismiss()
+        (document.viewer as? PDFViewer)?.rebuild()
         owner.documents.remove(at: index)
         if owner.active === document {
             owner.active = nil
