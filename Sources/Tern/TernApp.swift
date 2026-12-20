@@ -66,11 +66,17 @@ private struct EditorCommands: Commands {
         CommandGroup(replacing: .printItem) {}
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Find…") { find(.showFindInterface) }.keyboardShortcut("f")
+            Button("Find…") {
+                if let pdf = model.active?.pdf { pdf.askForSearch() } else { find(.showFindInterface) }
+            }.keyboardShortcut("f")
             Button("Find in Files…") { model.palette = .search }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(model.folder == nil)
             Button("Find and Replace…") { find(.showReplaceInterface) }.keyboardShortcut("f", modifiers: [.command, .option])
-            Button("Find Next") { find(.nextMatch) }.keyboardShortcut("g")
-            Button("Find Previous") { find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
+            Button("Find Next") {
+                if let pdf = model.active?.pdf { pdf.find() } else { find(.nextMatch) }
+            }.keyboardShortcut("g")
+            Button("Find Previous") {
+                if let pdf = model.active?.pdf { pdf.find(backwards: true) } else { find(.previousMatch) }
+            }.keyboardShortcut("g", modifiers: [.command, .shift])
             Button("Go to Line…") { model.prompt = .goToLine }.keyboardShortcut("l").disabled(model.active == nil)
             Divider()
             Button("Toggle Comment") { send(#selector(CodeTextView.toggleComment)) }.keyboardShortcut("/")
@@ -112,6 +118,16 @@ private struct EditorCommands: Commands {
             Divider()
             Button("Rename…") { model.startRename() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!isPython)
             Button("Format File") { model.format() }.keyboardShortcut("l", modifiers: [.command, .option]).disabled(!isPython)
+        }
+        // Greyed out, and their keys free, unless a PDF is in front.
+        CommandMenu("PDF") {
+            ForEach(PDFViewer.Tool.allCases) { tool in
+                if let key = tool.key {
+                    Button(tool.title) { model.active?.pdf?.toggle(tool) }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: [.command, .shift])
+                        .disabled(model.active?.pdf.map(\.isProtected) ?? true)
+                }
+            }
         }
         CommandMenu("Run") {
             Button("Run File") { model.run() }.keyboardShortcut("r").disabled(!model.canRun || model.runner.isRunning)

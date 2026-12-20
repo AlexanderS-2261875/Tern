@@ -12,7 +12,7 @@ final class ImageViewer {
     }
 
     /// The file types that open as a picture instead of as text.
-    static let types: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "ico", "icns", "avif", "svg", "pdf"]
+    static let types: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "ico", "icns", "avif", "svg"]
     static let stops: [CGFloat] = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 32, 64]
 
     static func opens(_ url: URL) -> Bool { types.contains(url.pathExtension.lowercased()) }

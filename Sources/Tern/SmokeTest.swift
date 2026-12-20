@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import PDFKit
 import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
@@ -42,6 +43,109 @@ enum SmokeTest {
         await pause(100)
         while model.runner.isRunning { await pause(50) }
         await pause(200)
+    }
+
+    /// Marks up a PDF with real clicks and reads the saved file back.
+    private static func runPDF(_ model: AppModel, demo: URL, shots: URL) async {
+        let url = demo.appending(path: "paper.pdf")
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else { return check("makes a PDF", false) }
+        for page in 1...3 {
+            context.beginPDFPage(nil)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            for line in 0..<12 {
+                ("Page \(page), line \(line): the quick brown fox jumps over the lazy dog." as NSString)
+                    .draw(at: NSPoint(x: 60, y: 760 - line * 22), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.black])
+            }
+            context.endPDFPage()
+        }
+        NSGraphicsContext.current = nil
+        context.closePDF()
+
+        model.open(url)
+        await pause(1200)
+        guard let document = model.active, let viewer = document.pdf, let first = viewer.pdf?.page(at: 0) else { return check("a PDF opens in its own view", false) }
+        check("a PDF opens in its own view", viewer.pageCount == 3, viewer.pageCount)
+        let layer = viewer.pane.layerView
+        /// How much of what the pages show is ink; a blank stretch of paper has none.
+        func ink() -> Int {
+            let pages = viewer.pane.view
+            guard let picture = pages.bitmapImageRepForCachingDisplay(in: pages.bounds) else { return 0 }
+            pages.cacheDisplay(in: pages.bounds, to: picture)
+            try? picture.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-pages.png"))
+            var found = 0
+            for x in stride(from: 0, to: picture.pixelsWide, by: 3) {
+                for y in stride(from: 0, to: picture.pixelsHigh, by: 3) where (picture.colorAt(x: x, y: y)?.brightnessComponent ?? 1) < 0.5 { found += 1 }
+            }
+            return found
+        }
+        check("opens at the top of page 1", ink() > 8000 && viewer.page == 1, "\(ink()) on page \(viewer.page)")
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { layer.convert(viewer.pane.view.convert(NSPoint(x: x, y: y), from: first), from: viewer.pane.view) }
+        func mouse(_ type: NSEvent.EventType, _ place: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: layer.convert(place, to: nil), modifierFlags: [], timestamp: 0, windowNumber: layer.window!.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func drag(_ from: NSPoint, _ to: NSPoint) async {
+            layer.mouseDown(with: mouse(.leftMouseDown, from))
+            layer.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 + 6)))
+            layer.mouseDragged(with: mouse(.leftMouseDragged, to))
+            layer.mouseUp(with: mouse(.leftMouseUp, to))
+            await pause(150)
+        }
+        func types() -> [String] { first.annotations.compactMap(\.type) }
+
+        for (tool, y) in [(PDFViewer.Tool.highlight, 765.0), (.underline, 743.0), (.strikethrough, 721.0)] {
+            viewer.choose(tool)
+            await drag(point(62, y), point(330, y))
+        }
+        check("highlight, underline and strike through", types() == ["Highlight", "Underline", "StrikeOut"], types())
+        check("marking makes the tab unsaved", document.isDirty)
+        for (tool, from, to) in [(PDFViewer.Tool.pen, NSPoint(x: 80, y: 420), NSPoint(x: 220, y: 380)), (.rectangle, NSPoint(x: 260, y: 440), NSPoint(x: 380, y: 370)),
+                                 (.oval, NSPoint(x: 400, y: 440), NSPoint(x: 520, y: 370)), (.arrow, NSPoint(x: 100, y: 300), NSPoint(x: 240, y: 340))] {
+            viewer.choose(tool)
+            await drag(point(from.x, from.y), point(to.x, to.y))
+        }
+        check("draws ink, shapes and an arrow", Array(types().suffix(4)) == ["Ink", "Square", "Circle", "Line"], types())
+        viewer.choose(.text)
+        await drag(point(300, 300), point(300, 300))
+        if let field = layer.subviews.first as? NSTextField { field.stringValue = "Check this" }
+        viewer.pane.finishTyping()
+        check("adds a text box", first.annotations.last?.contents == "Check this", types())
+        await shot("13-pdf", shots)
+        let count = first.annotations.count
+        await pause(100)
+        viewer.undo()
+        check("undo removes the last mark", first.annotations.count == count - 1, first.annotations.count)
+        viewer.redo()
+        check("redo brings it back", first.annotations.count == count, first.annotations.count)
+        await pause(100)
+        viewer.choose(.select)
+        let before = first.annotations.first { $0.type == "Square" }!.bounds
+        await drag(point(before.minX + 2, before.midY), point(before.minX + 42, before.midY))
+        let after = first.annotations.first { $0.type == "Square" }!.bounds
+        check("a shape can be moved", abs(after.minX - before.minX - 40) < 2, "\(before) \(after)")
+        await pause(100)
+        viewer.choose(.eraser)
+        await drag(point(after.minX + 2, after.midY), point(after.minX + 2, after.midY))
+        check("the eraser removes a mark", !types().contains("Square"), types())
+
+        check("saves", model.save(document) && !document.isDirty)
+        let saved = PDFDocument(url: url)?.page(at: 0)
+        // What another reader makes of the saved page.
+        if let picture = saved?.thumbnail(of: NSSize(width: 1190, height: 1684), for: .cropBox).tiffRepresentation, let bitmap = NSBitmapImageRep(data: picture) {
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-saved.png"))
+        }
+        let kinds = saved?.annotations.compactMap(\.type).filter { $0 != "Popup" } ?? []
+        check("the saved file keeps the marks and text", kinds.count == 7 && saved?.string?.contains("quick brown fox") == true, kinds)
+        await pause(100)
+        viewer.query = "lazy dog"
+        viewer.find()
+        check("search finds every line", viewer.matches?.count == 36, "\(String(describing: viewer.matches))")
+        viewer.go(to: 3)
+        await pause(400)
+        check("jumps to a page", viewer.page == 3, viewer.page)
+        model.close(document)
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Everything that needs the language server.
@@ -632,6 +736,8 @@ enum SmokeTest {
         check("triple quotes", scratch.editor.text.hasSuffix("\n\"\"\"doc\"\"\""), scratch.editor.text.debugDescription)
         type(" # don't")
         check("apostrophes in words", scratch.editor.text.hasSuffix("# don't"), scratch.editor.text.debugDescription)
+
+        await runPDF(model, demo: demo, shots: shots)
 
         // A large graph must stay responsive.
         let big = demo.appending(path: "big.ttl")

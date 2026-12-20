@@ -438,7 +438,7 @@ final class AppModel {
         updateChoice(document)
         scheduleCheck(document, delay: .zero)
         DispatchQueue.main.async {
-            let view: NSView = document.viewer?.pane ?? document.editor.textView
+            let view: NSView = document.viewer?.pane ?? document.pdf?.pane.view ?? document.editor.textView
             view.window?.makeFirstResponder(view)
         }
     }
@@ -488,6 +488,8 @@ final class AppModel {
     func save(_ document: Document, as newLocation: Bool = false) -> Bool {
         // A picture is never changed here, so there is nothing to write.
         if document.viewer != nil { return true }
+        // Text being typed into the page counts as part of the file.
+        document.pdf?.pane.finishTyping()
         var destination = document.url
         if destination == nil || newLocation {
             let panel = NSSavePanel()
@@ -508,7 +510,7 @@ final class AppModel {
             try document.write(to: destination!)
             rememberFiles()
             updateChoice(document)
-            scheduleCheck(document, delay: .zero)
+            if document.pdf == nil { scheduleCheck(document, delay: .zero) }
             return true
         } catch {
             self.alert("Could not save “\(document.name)”", error.localizedDescription)
@@ -527,6 +529,9 @@ final class AppModel {
         // On a picture the same keys zoom.
         if let viewer = active?.viewer {
             return delta.map { $0 > 0 ? viewer.zoomIn() : viewer.zoomOut() } ?? viewer.fit()
+        }
+        if let pdf = active?.pdf {
+            return delta.map { $0 > 0 ? pdf.zoomIn() : pdf.zoomOut() } ?? pdf.fit()
         }
         preferences.fontSize = delta.map { min(32, max(9, preferences.fontSize + $0)) } ?? 13
         active?.editor.setFontSize(preferences.fontSize)

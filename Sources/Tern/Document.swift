@@ -39,6 +39,9 @@ final class Document: Identifiable {
     /// Set for a picture, which is looked at instead of edited.
     @ObservationIgnored private(set) var viewer: ImageViewer?
 
+    /// Set for a PDF, which is read and marked up in its own view.
+    @ObservationIgnored private(set) var pdf: PDFViewer?
+
     var name: String { url?.lastPathComponent ?? "Untitled" }
 
     /// Unsaved files need a name too, so the server can tell them apart.
@@ -55,6 +58,17 @@ final class Document: Identifiable {
         self.url = url
         savedText = ""
         language = .plain
+        if PDFViewer.opens(url) {
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw CocoaError(.fileReadNoPermission) }
+            diskDate = Self.modificationDate(of: url)
+            let pdf = PDFViewer(url: url)
+            pdf.load()
+            pdf.onDirtyChange = { [weak self] dirty in
+                if self?.isDirty != dirty { self?.isDirty = dirty }
+            }
+            self.pdf = pdf
+            return
+        }
         if ImageViewer.opens(url) {
             guard FileManager.default.isReadableFile(atPath: url.path) else { throw CocoaError(.fileReadNoPermission) }
             diskDate = Self.modificationDate(of: url)
@@ -91,6 +105,12 @@ final class Document: Identifiable {
     }
 
     func write(to destination: URL) throws {
+        if let pdf {
+            try pdf.write(to: destination)
+            url = destination
+            diskDate = Self.modificationDate(of: destination)
+            return
+        }
         let text = editor.text
         let output = usesCRLF ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
         // Text typed into a Latin-1 file may no longer fit in it.
@@ -129,6 +149,12 @@ final class Document: Identifiable {
             guard changedOnDisk, let url else { return }
             diskDate = Self.modificationDate(of: url)
             return viewer.load()
+        }
+        if let pdf {
+            // Unsaved marks win over what another program wrote; saving asks first.
+            guard changedOnDisk, !isDirty, let url else { return }
+            diskDate = Self.modificationDate(of: url)
+            return pdf.load()
         }
         guard changedOnDisk, !isDirty, let url, let text = try? read(url) else { return }
         savedText = text

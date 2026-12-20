@@ -17,6 +17,10 @@ struct ContentView: View {
                 TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
                 if let viewer = model.active?.viewer {
                     ImageHost(pane: viewer.pane)
+                } else if let pdf = model.active?.pdf {
+                    PDFToolbar(viewer: pdf)
+                    Paint.border.frame(height: 1)
+                    PDFHost(pane: pdf.pane)
                 } else if let document = model.active {
                     HStack(spacing: 0) {
                         EditorHost(pane: document.editor.pane).frame(maxWidth: .infinity)
@@ -33,6 +37,8 @@ struct ContentView: View {
                 }
                 if let viewer = model.active?.viewer {
                     ImageBar(viewer: viewer)
+                } else if let pdf = model.active?.pdf {
+                    PDFBar(viewer: pdf)
                 } else if let document = model.active {
                     StatusBar(model: model, document: document)
                 }
