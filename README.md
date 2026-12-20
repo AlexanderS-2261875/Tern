@@ -33,7 +33,10 @@ Completion, checks and navigation come from [ty](https://docs.astral.sh/ty/), st
 per project and environment. Formatting uses Ruff the same way. uv downloads both the first time they are needed.
 If ty cannot start, Tern falls back to checking syntax and imports with an installed Python.
 
-Neither runs the code in the opened folder; pressing Run does.
+Ruff also lints as you type: unused names, undefined names, risky defaults and the like. A project with its own Ruff
+settings gets exactly those; otherwise Tern uses `E4,E7,E9,F,B,PLE`. Each problem is underlined and written after its line.
+
+None of these run the code in the opened folder; pressing Run does.
 
 | Action | Keys |
 | --- | --- |
@@ -51,6 +54,10 @@ Neither runs the code in the opened folder; pressing Run does.
 
 Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
 
+## Windows
+
+Drag a tab out of its window, or a file out of the tree, and it opens in a window of its own, with all the same tools. ⌥⌘N does the same for the tab in front, and so does a right click. Drag a tab onto another window to move it there. A file is open in one window at a time. Closing a detached window closes its files, asking about unsaved changes first; these windows are not reopened the next time.
+
 ## Plugins
 
 Small panels for the tools that live beside the code. Each one asks the tool's own command line program how things stand and offers the everyday actions; nothing is sent anywhere by Tern itself.
@@ -66,13 +73,27 @@ The buttons above the project switcher change the sidebar between the files and 
 
 ## Pictures
 
-A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP, icons, SVG and PDF.
+A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP, icons and SVG.
 
 - Pinch, ⌘-scroll, or ⌘+ and ⌘− to zoom; ⌘0 fits it again and a double-click switches between fitting and actual size
 - Drag to move around. At 100% one pixel of the picture is one pixel of the screen, and close up every pixel stays a sharp square
 - The status bar shows the size in pixels, the file size, and the color and position of the pixel under the pointer
 - See-through parts show a checkerboard; choose white or black instead from the status bar
 - Animated GIFs play, and a picture that changes on disk is shown again by itself
+
+## PDF
+
+A PDF opens as pages with the tools above them, much like Preview.
+
+- Highlight, underline or strike through: choose the tool and drag over the text, or select text first and then choose
+- Draw by hand, add rectangles, ovals, lines, arrows, text boxes and notes, in several colors and line widths
+- With the arrow tool, click a mark to select it, drag to move it, press Delete to remove it; the eraser removes on touch
+- Fill in forms, search with ⌘F, jump between pages with the thumbnails
+- With a PDF in front: ⌃⌘H highlight, ⌃⌘U underline, ⌃⌘X strike through, ⇧⌘D draw, ⇧⌘K rectangle, ⇧⌘I oval,
+  ⇧⌘L line, ⇧⌘A arrow, ⇧⌘T text box, ⇧⌘N note, ⇧⌘E eraser. The same keys again, or Esc, put the tool down
+- ⌘Z and ⇧⌘Z undo and redo, ⌘S saves the marks into the PDF, where other PDF readers see them too
+
+Password-protected and restricted PDFs open read only.
 
 ## Markdown
 

@@ -8,6 +8,7 @@ final class CodeTextView: NSTextView {
     var onType: (String) -> Void = { _ in }
     var onKey: (NSEvent) -> Bool = { _ in false }
     var onHover: (Int?) -> Void = { _ in }
+    var drawNotes: (NSRect) -> Void = { _ in }
     var onCommandClick: () -> Void = {}
     var onCommandRightClick: () -> Void = {}
     var onComplete: () -> Void = {}
@@ -17,10 +18,34 @@ final class CodeTextView: NSTextView {
 
     func apply(_ edit: Editing.Edit) {
         breakUndoCoalescing()
+        restoreSelectionOnUndo(selectedRange())
         super.insertText(edit.replacement, replacementRange: edit.range)
         setSelectedRange(edit.selection)
         breakUndoCoalescing()
         scrollRangeToVisible(selectedRange())
+    }
+
+    /// Separate replacements that undo as one step, so that an added import does not turn everything
+    /// between it and the caret into one change. They must not overlap, and come last in the text first.
+    func apply(_ edits: [LSP.TextEdit], selection: NSRange) {
+        breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+        restoreSelectionOnUndo(selectedRange())
+        for edit in edits {
+            super.insertText(edit.text, replacementRange: edit.range)
+            breakUndoCoalescing()
+        }
+        undoManager?.endUndoGrouping()
+        setSelectedRange(selection)
+        scrollRangeToVisible(selection)
+    }
+
+    /// Left to itself, undo selects whatever it puts back. Registered before an edit, this runs after its undo.
+    private func restoreSelectionOnUndo(_ selection: NSRange) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            view.setSelectedRange(selection)
+            view.scrollRangeToVisible(selection)
+        }
     }
 
     // MARK: Typing
@@ -232,6 +257,11 @@ final class CodeTextView: NSTextView {
         guard selectedRange().length == 0, let line = currentLineRect() else { return }
         Theme.currentLine.setFill()
         NSRect(x: rect.minX, y: line.minY, width: rect.width, height: line.height).intersection(rect).fill()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawNotes(dirtyRect)
     }
 }
 

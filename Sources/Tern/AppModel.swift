@@ -102,7 +102,17 @@ final class AppModel {
     var palette: Palette?
     var prompt: Prompt?
 
-    let python = PythonSupport()
+    let id = UUID()
+    /// The main window remembers its projects and tabs; a detached one is gone once closed.
+    let isMain: Bool
+    @ObservationIgnored weak var workspace: Workspace?
+    @ObservationIgnored weak var window: NSWindow?
+    /// Where a new window should appear.
+    @ObservationIgnored var spot: NSPoint?
+    @ObservationIgnored var sidebarWidth: CGFloat = 0
+
+    /// Shared by all windows.
+    let python: PythonSupport
     let runner = Runner()
     let plugins = PluginCenter()
     var terminal: TerminalSession { project.terminal }
@@ -122,11 +132,12 @@ final class AppModel {
 
     nonisolated static let hiddenNames: Set<String> = [".git", ".DS_Store", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache"]
 
-    init() {
+    init(python: PythonSupport, isMain: Bool = true) {
+        self.python = python
+        self.isMain = isMain
         project = loose
         runner.output.openLocation = { [weak self] url, line in
-            self?.open(url)
-            self?.active?.editor.goTo(line: line)
+            self?.open(url).active?.editor.goTo(line: line)
         }
         Task { await loadInterpreters() }
     }
@@ -142,11 +153,12 @@ final class AppModel {
 
     private func rememberFiles() {
         // A project that never came to the front still has its files waiting.
-        guard project.pending == nil else { return }
+        guard isMain, project.pending == nil else { return }
         preferences.sessions[project.key] = .init(files: documents.compactMap { $0.url?.path }, active: active?.url?.path)
     }
 
     private func rememberProjects() {
+        guard isMain else { return }
         preferences.projects = projects.map(\.key)
         preferences.currentProject = project.folder?.path
         let known = Set(projects.map(\.key) + [""])
@@ -215,8 +227,54 @@ final class AppModel {
         return true
     }
 
-    func stopTerminals() {
+    /// Ends what this window has running.
+    func shutDown() {
+        runner.stop()
+        watcher?.stop()
         for project in projects + [loose] where project.hasTerminal { project.terminal.stop() }
+    }
+
+    // MARK: Moving between windows
+
+    var allDocuments: [Document] { (projects + [loose]).flatMap(\.documents) }
+
+    /// A detached window works in the same folder as the one it came from.
+    func adopt(folder: URL?) {
+        guard let folder else { return }
+        let project = Project(folder: folder)
+        projects = [project]
+        bring(project)
+    }
+
+    /// Lets a tab go to another window. Its text, undo history and language server go with it.
+    func release(_ document: Document) {
+        guard let owner = (projects + [loose]).first(where: { $0.documents.contains { $0 === document } }),
+              let index = owner.documents.firstIndex(where: { $0 === document }) else { return }
+        checks.removeValue(forKey: document.id)?.cancel()
+        document.editor.assist.dismiss()
+        owner.documents.remove(at: index)
+        if owner.active === document {
+            owner.active = nil
+            let next = owner.documents.isEmpty ? nil : owner.documents[min(index, owner.documents.count - 1)]
+            if owner === project, let next { activate(next) } else { owner.active = next }
+        }
+        if owner === project { rememberFiles() }
+        workspace?.closeIfEmpty(self)
+    }
+
+    func receive(_ document: Document) {
+        add(document)
+        activate(document)
+    }
+
+    /// Lets go of every tab, once the user has agreed to what happens to unsaved changes.
+    func discardAll() {
+        for document in allDocuments {
+            checks.removeValue(forKey: document.id)?.cancel()
+            document.editor.assist.dismiss()
+            python.detach(document)
+        }
+        for project in projects + [loose] { (project.documents, project.active) = ([], nil) }
     }
 
     // MARK: Folder
@@ -229,13 +287,18 @@ final class AppModel {
         panel.showsHiddenFiles = false
         panel.message = "Open a project folder or files"
         guard panel.runModal() == .OK else { return }
-        panel.urls.forEach(open)
+        for url in panel.urls { open(url) }
     }
 
-    func open(_ url: URL) {
+    /// Returns the window the file is now shown in, which is another one if it was already open there.
+    @discardableResult
+    func open(_ url: URL) -> AppModel {
         let url = url.standardizedFileURL
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            if let existing = projects.first(where: { $0.folder?.path == url.path }) { return switchTo(existing) }
+            if let existing = projects.first(where: { $0.folder?.path == url.path }) {
+                switchTo(existing)
+                return self
+            }
             let added = Project(folder: url)
             if project === loose {
                 // Loose files come along, so nothing disappears behind the new project.
@@ -248,9 +311,17 @@ final class AppModel {
             projects.append(added)
             switchTo(added)
             rememberFiles()
-            return
+            return self
         }
-        if let existing = documents.first(where: { $0.url?.path == url.path }) { return activate(existing) }
+        if let existing = documents.first(where: { $0.url?.path == url.path }) {
+            activate(existing)
+            return self
+        }
+        // Two copies of one file would overwrite each other.
+        if let held = workspace?.holder(of: url), held.model !== self || !isMain {
+            held.model.show(held.document)
+            return held.model
+        }
         do {
             let document = try Document(contentsOf: url)
             add(document)
@@ -259,6 +330,14 @@ final class AppModel {
         } catch {
             alert("Could not open “\(url.lastPathComponent)”", error.localizedDescription)
         }
+        return self
+    }
+
+    /// Brings this window and one of its tabs to the front.
+    private func show(_ document: Document) {
+        if let owner = projects.first(where: { $0.documents.contains { $0 === document } }) { switchTo(owner) }
+        activate(document)
+        window?.makeKeyAndOrderFront(nil)
     }
 
     /// Follows the folder of the project in front.
@@ -379,13 +458,7 @@ final class AppModel {
                 guard !value.contains("/") else { throw CocoaError(.fileWriteInvalidFileName) }
                 let destination = url.deletingLastPathComponent().appending(path: value)
                 try FileManager.default.moveItem(at: url, to: destination)
-                for document in documents {
-                    guard let path = document.url?.path, path == url.path || path.hasPrefix(url.path + "/") else { continue }
-                    document.url = URL(filePath: destination.path + path.dropFirst(url.path.count))
-                    let language = Language.detect(filename: document.name, content: document.editor.text)
-                    if language != document.language { setLanguage(language, for: document) }
-                }
-                rememberFiles()
+                for window in workspace?.all ?? [self] { window.moved(url, to: destination) }
                 reloadTree()
                 refreshEnvironments()
             }
@@ -394,12 +467,25 @@ final class AppModel {
         }
     }
 
+    /// Follows a file or folder that was renamed.
+    private func moved(_ url: URL, to destination: URL) {
+        for document in allDocuments {
+            guard let path = document.url?.path, path == url.path || path.hasPrefix(url.path + "/") else { continue }
+            document.url = URL(filePath: destination.path + path.dropFirst(url.path.count))
+            let language = Language.detect(filename: document.name, content: document.editor.text)
+            if language != document.language { setLanguage(language, for: document) }
+        }
+        rememberFiles()
+    }
+
     func trash(_ url: URL) {
-        let affected = documents.filter { $0.url?.path == url.path || $0.url?.path.hasPrefix(url.path + "/") == true }
-        guard confirmClose(affected) else { return }
+        let windows = (workspace?.all ?? [self]).map { window in
+            (window, window.allDocuments.filter { $0.url?.path == url.path || $0.url?.path.hasPrefix(url.path + "/") == true })
+        }
+        guard windows.allSatisfy({ $0.0.confirmClose($0.1) }) else { return }
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            affected.forEach(remove)
+            for (window, affected) in windows { affected.forEach(window.remove) }
             reloadTree()
         } catch {
             alert("Could not move “\(url.lastPathComponent)” to the Trash", error.localizedDescription)
@@ -438,7 +524,7 @@ final class AppModel {
         updateChoice(document)
         scheduleCheck(document, delay: .zero)
         DispatchQueue.main.async {
-            let view: NSView = document.viewer?.pane ?? document.editor.textView
+            let view: NSView = document.viewer?.pane ?? document.pdf?.pane.view ?? document.editor.textView
             view.window?.makeFirstResponder(view)
         }
     }
@@ -463,12 +549,14 @@ final class AppModel {
             if !documents.isEmpty { activate(documents[min(index, documents.count - 1)]) }
         }
         rememberFiles()
+        workspace?.closeIfEmpty(self)
     }
 
     /// Asks about unsaved changes. Returns false if the user cancels.
     func confirmClose(_ closing: [Document]) -> Bool {
         for document in closing where document.isDirty {
             activate(document)
+            window?.makeKeyAndOrderFront(nil)
             let alert = NSAlert()
             alert.messageText = "Save changes to “\(document.name)”?"
             alert.informativeText = "Your changes will be lost if you don’t save them."
@@ -488,6 +576,8 @@ final class AppModel {
     func save(_ document: Document, as newLocation: Bool = false) -> Bool {
         // A picture is never changed here, so there is nothing to write.
         if document.viewer != nil { return true }
+        // Text being typed into the page counts as part of the file.
+        document.pdf?.pane.finishTyping()
         var destination = document.url
         if destination == nil || newLocation {
             let panel = NSSavePanel()
@@ -508,7 +598,7 @@ final class AppModel {
             try document.write(to: destination!)
             rememberFiles()
             updateChoice(document)
-            scheduleCheck(document, delay: .zero)
+            if document.pdf == nil { scheduleCheck(document, delay: .zero) }
             return true
         } catch {
             self.alert("Could not save “\(document.name)”", error.localizedDescription)
@@ -527,6 +617,9 @@ final class AppModel {
         // On a picture the same keys zoom.
         if let viewer = active?.viewer {
             return delta.map { $0 > 0 ? viewer.zoomIn() : viewer.zoomOut() } ?? viewer.fit()
+        }
+        if let pdf = active?.pdf {
+            return delta.map { $0 > 0 ? pdf.zoomIn() : pdf.zoomOut() } ?? pdf.fit()
         }
         preferences.fontSize = delta.map { min(32, max(9, preferences.fontSize + $0)) } ?? 13
         active?.editor.setFontSize(preferences.fontSize)
@@ -728,8 +821,8 @@ final class AppModel {
             // Inline script metadata may have been typed or removed.
             updateChoice(document)
             let version = document.editor.version
-            let problems = await problems(for: document)
-            guard !Task.isCancelled, version == document.editor.version, problems != document.problems else { return }
+            let problems = Lint.visible(await problems(for: document), in: document.editor.text)
+            guard !Task.isCancelled, version == document.editor.version else { return }
             document.problems = problems
             document.editor.problemsChanged()
         }
@@ -739,8 +832,32 @@ final class AppModel {
         let (text, language) = (document.editor.text, document.language)
         guard language == .python else { return await Self.check(text, language) }
         if document.choice == .script { await findScriptEnvironment(document) }
-        if let problems = await serverProblems(for: document) { return problems }
-        return await parserProblems(for: document, text: text)
+        // Installed packages are for reading; their problems are not the user's.
+        let isInstalled = document.url.map { $0.path.contains("/site-packages/") || $0.path.contains("/.cache/") } ?? false
+        async let lint = lintProblems(for: document, text: text)
+        let version = document.editor.version
+        let checked: [Problem]
+        if let problems = await serverProblems(for: document) {
+            checked = problems
+        } else {
+            checked = await parserProblems(for: document, text: text)
+        }
+        let found = await lint
+        if isInstalled { return [] }
+        if let found { document.editor.addUnused(found.unused, version: version) }
+        return Lint.merge(checked, found?.problems ?? [], text: text)
+    }
+
+    /// What Ruff says, or nil if it cannot run. Ruff only reads the code.
+    private func lintProblems(for document: Document, text: String) async -> (problems: [Problem], unused: [NSRange])? {
+        guard let uv = tools.uv else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var arguments = ["tool", "run", "ruff", "check", "--output-format", "json", "--exit-zero", "--no-fix", "--no-cache",
+                         "--stdin-filename", document.url?.path ?? "untitled.py"]
+        if !Lint.isConfigured(at: document.url?.deletingLastPathComponent() ?? home) { arguments += ["--select", Lint.defaultRules, "--ignore", Lint.layoutRules] }
+        // Started from the home folder, like the server, for the same reason.
+        guard let result = await Shell.capture(Command(uv, arguments + ["-"], in: home), input: text), result.status == 0 else { return nil }
+        return Lint.problems(from: result.output, text: text)
     }
 
     /// Everything the language server knows about a file, or nil if there is no server.
@@ -756,8 +873,6 @@ final class AppModel {
         if let colors = await colors {
             document.editor.setSemantics(LSP.semanticTokens(colors, legend: server.tokenLegend, lines), unused: result.unused, version: version)
         }
-        // Installed packages are for reading; their problems are not the user's.
-        if let path = document.url?.path, path.contains("/site-packages/") || path.contains("/.cache/") { return [] }
         return result.problems
     }
 
@@ -864,9 +979,9 @@ final class AppModel {
     }
 
     private func jump(to location: LSP.Location) {
-        open(location.url)
-        guard active?.url?.path == location.url.standardizedFileURL.path else { return }
-        active?.editor.goTo(line: location.line, column: location.column)
+        let shown = open(location.url)
+        guard shown.active?.url?.path == location.url.standardizedFileURL.path else { return }
+        shown.active?.editor.goTo(line: location.line, column: location.column)
     }
 
     func goBack() {
@@ -942,6 +1057,8 @@ final class AppModel {
         for (url, edits) in changes {
             if url.absoluteString == origin.serverURI {
                 origin.editor.apply(LSP.edits(edits, origin.editor.lines))
+            } else if let held = workspace?.holder(of: url.standardizedFileURL), held.model !== self {
+                held.document.editor.apply(LSP.edits(edits, held.document.editor.lines))
             } else {
                 open(url)
                 if let document = active, document.url?.path == url.standardizedFileURL.path { document.editor.apply(LSP.edits(edits, document.editor.lines)) }
@@ -997,7 +1114,7 @@ final class AppModel {
     func searchProject(_ query: String) async -> [PaletteItem] {
         guard let folder, query.count >= 2 else { return [] }
         var open: [String: String] = [:]
-        for document in documents { if let url = document.url { open[url.path] = document.editor.text } }
+        for document in (workspace?.others.flatMap(\.allDocuments) ?? []) + allDocuments { if let url = document.url { open[url.path] = document.editor.text } }
         let found = await Self.search(for: query, under: folder, open: open)
         return found.map { path, match in
             PaletteItem(id: "\(path):\(match.line)", title: match.text, subtitle: "\(path):\(match.line)", icon: .symbol(.word), search: match.text,

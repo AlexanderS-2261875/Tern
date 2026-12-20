@@ -17,6 +17,11 @@ final class Assist {
     private var candidates: [LSP.Completion] = []
     private var start = 0
     private var hoverRange: NSRange?
+    /// Closes the hover popup once the pointer is neither on its word nor on the popup.
+    private var leaving: Task<Void, Never>?
+    private var hoveredOffset: Int?
+    /// Where the pointer is on screen; the smoke test moves it.
+    var pointer: () -> NSPoint = { NSEvent.mouseLocation }
 
     private var view: CodeTextView { editor.textView }
     private var code: NSString { view.string as NSString }
@@ -38,6 +43,14 @@ final class Assist {
         hideCompletion()
         hideHint()
         hideHover()
+    }
+
+    /// Waiting work may outlast its tab, so it keeps the editor and document alive until it ends.
+    private func task(_ work: @escaping () async -> Void) -> Task<Void, Never> {
+        Task { [editor, document] in
+            await work()
+            withExtendedLifetime((editor, document)) {}
+        }
     }
 
     // MARK: Events
@@ -115,7 +128,7 @@ final class Assist {
         start = range.location
         completion?.cancel()
         let version = editor.version
-        completion = Task {
+        completion = task { [self] in
             let found = await fetch()
             guard !Task.isCancelled, version == editor.version, view.window?.firstResponder === view else { return }
             candidates = found
@@ -162,8 +175,12 @@ final class Assist {
             let takesNothing = item.detail?.contains("\(item.label)()") ?? false
             offset += takesNothing ? 2 : 1
         }
-        guard let edit = Editing.merge([LSP.TextEdit(range: range, text: text)] + item.additional, in: code, caret: offset) else { return }
-        view.apply(edit)
+        let edits = [LSP.TextEdit(range: range, text: text)] + item.additional
+        // Merging checks that the edits fit the text and says where the caret ends up.
+        guard let merged = Editing.merge(edits, in: code, caret: offset) else { return }
+        // Last in the text first, so that each range still holds; at one spot the word goes in before the import.
+        let ordered = edits.enumerated().sorted { ($0.element.range.location, $1.offset) > ($1.element.range.location, $0.offset) }
+        view.apply(ordered.map(\.element), selection: merged.selection)
         if calls, offset < text.utf16.count { showHint() }
     }
 
@@ -184,7 +201,7 @@ final class Assist {
     func showHint() {
         hint?.cancel()
         guard let server = document.server, server.state == .ready else { return }
-        hint = Task {
+        hint = task { [self] in
             // Let the keystroke that caused this finish first.
             await Task.yield()
             guard !Task.isCancelled else { return }
@@ -206,14 +223,40 @@ final class Assist {
     // MARK: Hover
 
     private func hovered(_ offset: Int?) {
-        if let offset, let hoverRange, hoverRange.contains(offset) { return }
+        hoveredOffset = offset
+        if let offset, let hoverRange, hoverRange.contains(offset) {
+            leaving?.cancel()
+            leaving = nil
+            return
+        }
+        // An open popup waits, so that the pointer can travel to it across other text.
+        if hoverPanel.isVisible { return closeHoverWhenLeft() }
         hideHover()
         guard let offset else { return }
-        hover = Task {
+        hover = task { [self] in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, !isCompleting else { return }
             await showHover(at: offset)
         }
+    }
+
+    private func closeHoverWhenLeft() {
+        guard leaving == nil else { return }
+        leaving = task { [self] in
+            repeat {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+            } while isPointerOnHover
+            hideHover()
+            // The pointer may have come to rest on something else.
+            hovered(hoveredOffset)
+        }
+    }
+
+    private var isPointerOnHover: Bool {
+        guard hoverPanel.isVisible, let hoverRange else { return false }
+        let point = pointer()
+        return hoverPanel.frame.insetBy(dx: -8, dy: -8).contains(point) || editor.screenRect(of: hoverRange).insetBy(dx: -4, dy: -4).contains(point)
     }
 
     func showHover(at offset: Int) async {
@@ -235,6 +278,8 @@ final class Assist {
 
     private func hideHover() {
         hover?.cancel()
+        leaving?.cancel()
+        leaving = nil
         hoverRange = nil
         hoverPanel.hide()
     }

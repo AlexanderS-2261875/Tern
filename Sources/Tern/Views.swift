@@ -5,42 +5,30 @@ import TernCore
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var outputHeight: CGFloat = 200
-    @State private var columns = NavigationSplitViewVisibility.automatic
+    @State private var columns: NavigationSplitViewVisibility
+    @Environment(\.openWindow) private var openWindow
+
+    init(model: AppModel) {
+        self.model = model
+        _columns = State(initialValue: .automatic)
+    }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            Sidebar(model: model)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 232, max: 420)
-        } detail: {
-            VStack(spacing: 0) {
-                // Without the sidebar, the window buttons sit where the first tab would.
-                TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
-                if let viewer = model.active?.viewer {
-                    ImageHost(pane: viewer.pane)
-                } else if let document = model.active {
-                    HStack(spacing: 0) {
-                        EditorHost(pane: document.editor.pane).frame(maxWidth: .infinity)
-                        if document.showsPreview, document.language == .markdown {
-                            Paint.border.frame(width: 1)
-                            MarkdownPreview(model: model, document: document, version: document.textVersion).frame(maxWidth: .infinity)
-                        }
-                    }
-                } else {
-                    Welcome(model: model)
+        Group {
+            if model.isMain {
+                NavigationSplitView(columnVisibility: $columns) {
+                    Sidebar(model: model)
+                        .navigationSplitViewColumnWidth(min: 170, ideal: 232, max: 420)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxX } action: { model.sidebarWidth = max(0, $0) }
+                } detail: {
+                    detail
                 }
-                if let panel = model.panel {
-                    BottomPanel(model: model, panel: panel, height: $outputHeight)
-                }
-                if let viewer = model.active?.viewer {
-                    ImageBar(viewer: viewer)
-                } else if let document = model.active {
-                    StatusBar(model: model, document: document)
-                }
+            } else {
+                // A window dragged out holds its files and their tools, not the project's tree.
+                detail
             }
-            .background(Paint.background)
-            .ignoresSafeArea(.container, edges: .top)
         }
-        .navigationTitle(model.folder?.lastPathComponent ?? "Tern")
+        .navigationTitle(model.isMain ? model.folder?.lastPathComponent ?? "Tern" : model.active?.name ?? "Tern")
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .tint(Paint.accent)
@@ -54,7 +42,44 @@ struct ContentView: View {
             }
             .padding(.top, 20)
         }
-        .background(WindowSetup())
+        .background(WindowSetup(model: model))
+        .onAppear { if model.isMain { model.workspace?.openWindow = { openWindow(id: "file", value: $0) } } }
+    }
+
+    private var detail: some View {
+            VStack(spacing: 0) {
+                // The window buttons take the start of the row: alone, or with the sidebar button when the sidebar is hidden.
+                TopBar(model: model).padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
+                if let viewer = model.active?.viewer {
+                    PaneHost(pane: viewer.pane, focus: viewer.pane)
+                } else if let pdf = model.active?.pdf {
+                    PDFToolbar(viewer: pdf)
+                    Paint.border.frame(height: 1)
+                    PaneHost(pane: pdf.pane, focus: pdf.pane.view)
+                } else if let document = model.active {
+                    HStack(spacing: 0) {
+                        PaneHost(pane: document.editor.pane).frame(maxWidth: .infinity)
+                        if document.showsPreview, document.language == .markdown {
+                            Paint.border.frame(width: 1)
+                            MarkdownPreview(model: model, document: document, version: document.textVersion).frame(maxWidth: .infinity)
+                        }
+                    }
+                } else {
+                    Welcome(model: model)
+                }
+                if let panel = model.panel {
+                    BottomPanel(model: model, panel: panel, height: $outputHeight)
+                }
+                if let viewer = model.active?.viewer {
+                    ImageBar(viewer: viewer)
+                } else if let pdf = model.active?.pdf {
+                    PDFBar(viewer: pdf)
+                } else if let document = model.active {
+                    StatusBar(model: model, document: document)
+                }
+            }
+            .background(Paint.background)
+            .ignoresSafeArea(.container, edges: .top)
     }
 }
 
@@ -118,32 +143,94 @@ private struct BarButton: View {
     }
 }
 
-/// Makes the close button quit, so unsaved files are always asked about first.
+/// Ties the model to its window: which one the menus act on, and what closing it does.
+/// The main window's close button quits, so unsaved files are always asked about first.
 private struct WindowSetup: NSViewRepresentable {
+    let model: AppModel
+
     final class Probe: NSView {
+        var model: AppModel?
+        private var observers: [NSObjectProtocol] = []
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let button = window?.standardWindowButton(.closeButton) else { return }
-            button.target = NSApp
-            button.action = #selector(NSApplication.terminate(_:))
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window, let model else { return }
+            model.window = window
+            if let spot = model.spot {
+                model.spot = nil
+                // Under the pointer, where the tab was let go. After SwiftUI has placed the window itself.
+                DispatchQueue.main.async { window.setFrameTopLeftPoint(NSPoint(x: spot.x - 160, y: spot.y + 20)) }
+            }
+            if let button = window.standardWindowButton(.closeButton) {
+                button.target = model.isMain ? NSApp : self
+                button.action = model.isMain ? #selector(NSApplication.terminate(_:)) : #selector(closeDetached)
+            }
+            observe(NSWindow.didBecomeKeyNotification, window) { model in model.workspace?.front = model }
+            observe(NSWindow.willCloseNotification, window) { model in model.workspace?.windowClosed(model) }
+            if window.isKeyWindow { model.workspace?.front = model }
+        }
+
+        private func observe(_ name: Notification.Name, _ window: NSWindow, _ action: @escaping @MainActor @Sendable (AppModel) -> Void) {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let model = self?.model { action(model) } }
+            })
+        }
+
+        @objc private func closeDetached() {
+            if let model { model.workspace?.close(model) }
         }
     }
-    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.model = model
+        return probe
+    }
+
     func updateNSView(_ view: Probe, context: Context) {}
 }
 
 /// Shows the pane of the active document. Each document keeps its own, with its scroll position and undo.
-private struct EditorHost: NSViewRepresentable {
-    let pane: EditorPane
+private struct PaneHost: NSViewRepresentable {
+    let pane: NSView
+    /// What takes the keyboard when the pane appears.
+    var focus: NSView?
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    /// A pane moves between windows with its tab. SwiftUI also builds hosts it never shows, so one
+    /// only takes the pane from another once it is on screen itself.
+    final class Host: NSView {
+        var pane: NSView?
+        var focus: NSView?
 
-    func updateNSView(_ host: NSView, context: Context) {
-        guard pane.superview !== host else { return }
-        host.subviews.forEach { $0.removeFromSuperview() }
-        pane.frame = host.bounds
-        pane.autoresizingMask = [.width, .height]
-        host.addSubview(pane)
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { adopt() }
+        }
+
+        /// Sized by hand: a pane put in before the window had a size would never learn it from resizing.
+        override func layout() {
+            super.layout()
+            pane?.frame = bounds
+        }
+
+        func adopt() {
+            guard let pane, pane.superview !== self, window != nil || pane.window == nil else { return }
+            subviews.forEach { $0.removeFromSuperview() }
+            pane.frame = bounds
+            pane.autoresizingMask = []
+            addSubview(pane)
+            needsLayout = true
+            if let focus { DispatchQueue.main.async { focus.window?.makeFirstResponder(focus) } }
+        }
+    }
+
+    func makeNSView(context: Context) -> Host { Host() }
+
+    func updateNSView(_ host: Host, context: Context) {
+        (host.pane, host.focus) = (pane, focus)
+        host.adopt()
     }
 }
 
@@ -172,6 +259,9 @@ private struct Sidebar: View {
                         FileRow(row: row, isSelected: row.id == selection)
                             .contentShape(.rect)
                             .simultaneousGesture(TapGesture().onEnded { model.activateRow(row) })
+                            .modifier(FileDrag { point in
+                                if !row.isFolder { model.workspace?.drop(row.url, from: model, at: point) }
+                            })
                             .contextMenu { menu(for: row) }
                             .listRowSeparator(.hidden)
                     }
@@ -212,6 +302,10 @@ private struct Sidebar: View {
     @ViewBuilder
     private func menu(for row: TreeRow) -> some View {
         let parent = row.isFolder ? row.url : row.url.deletingLastPathComponent()
+        if !row.isFolder {
+            Button("Open in New Window") { model.workspace?.openInNewWindow(row.url, from: model) }
+            Divider()
+        }
         Button("New File…") { model.prompt = .newFile(parent) }
         Button("New Folder…") { model.prompt = .newFolder(parent) }
         Divider()
@@ -481,6 +575,10 @@ private struct TabStrip: View {
                             model.activate(document)
                         } close: {
                             model.close(document)
+                        }
+                        .modifier(TearOff(title: document.name) { model.workspace?.drop(document, from: model, at: $0) })
+                        .contextMenu {
+                            Button("Move to New Window") { model.workspace?.moveToNewWindow(document) }
                         }
                         .id(document.id)
                     }

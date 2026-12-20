@@ -222,7 +222,9 @@ public enum LSP {
                 range.location = max(0, min(range.location, lines.length - 1))
                 range.length = min(1, lines.length)
             }
-            var problem = Problem(code == "invalid-syntax" ? .error : .warning, message.replacingOccurrences(of: "`", with: "'"), range: range)
+            // These stop the program when it gets there; type mismatches may still run.
+            let breaks = ["invalid-syntax", "unresolved-reference", "missing-argument", "unknown-argument", "too-many-positional-arguments"]
+            var problem = Problem(code.map(breaks.contains) == true ? .error : .warning, message.replacingOccurrences(of: "`", with: "'"), range: range)
             // The name of this rule has changed between versions of ty; the message has not.
             if message.hasPrefix("Cannot resolve imported module") {
                 // Without an environment nothing is installed, which says nothing about this line.

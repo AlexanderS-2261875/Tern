@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import PDFKit
 import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
@@ -9,7 +10,11 @@ enum SmokeTest {
         let variables = ProcessInfo.processInfo.environment
         guard let demo = variables["TERN_SMOKE"], let shots = variables["TERN_SHOTS"] else { return }
         Task {
-            await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            if variables["TERN_ONLY"] == "windows" {
+                await runWindows(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else {
+                await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            }
             exit(0)
         }
     }
@@ -42,6 +47,109 @@ enum SmokeTest {
         await pause(100)
         while model.runner.isRunning { await pause(50) }
         await pause(200)
+    }
+
+    /// Marks up a PDF with real clicks and reads the saved file back.
+    private static func runPDF(_ model: AppModel, demo: URL, shots: URL) async {
+        let url = demo.appending(path: "paper.pdf")
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else { return check("makes a PDF", false) }
+        for page in 1...3 {
+            context.beginPDFPage(nil)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            for line in 0..<12 {
+                ("Page \(page), line \(line): the quick brown fox jumps over the lazy dog." as NSString)
+                    .draw(at: NSPoint(x: 60, y: 760 - line * 22), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.black])
+            }
+            context.endPDFPage()
+        }
+        NSGraphicsContext.current = nil
+        context.closePDF()
+
+        model.open(url)
+        await pause(1200)
+        guard let document = model.active, let viewer = document.pdf, let first = viewer.pdf?.page(at: 0) else { return check("a PDF opens in its own view", false) }
+        check("a PDF opens in its own view", viewer.pageCount == 3, viewer.pageCount)
+        let layer = viewer.pane.layerView
+        /// How much of what the pages show is ink; a blank stretch of paper has none.
+        func ink() -> Int {
+            let pages = viewer.pane.view
+            guard let picture = pages.bitmapImageRepForCachingDisplay(in: pages.bounds) else { return 0 }
+            pages.cacheDisplay(in: pages.bounds, to: picture)
+            try? picture.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-pages.png"))
+            var found = 0
+            for x in stride(from: 0, to: picture.pixelsWide, by: 3) {
+                for y in stride(from: 0, to: picture.pixelsHigh, by: 3) where (picture.colorAt(x: x, y: y)?.brightnessComponent ?? 1) < 0.5 { found += 1 }
+            }
+            return found
+        }
+        check("opens at the top of page 1", ink() > 8000 && viewer.page == 1, "\(ink()) on page \(viewer.page)")
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { layer.convert(viewer.pane.view.convert(NSPoint(x: x, y: y), from: first), from: viewer.pane.view) }
+        func mouse(_ type: NSEvent.EventType, _ place: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: layer.convert(place, to: nil), modifierFlags: [], timestamp: 0, windowNumber: layer.window!.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func drag(_ from: NSPoint, _ to: NSPoint) async {
+            layer.mouseDown(with: mouse(.leftMouseDown, from))
+            layer.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 + 6)))
+            layer.mouseDragged(with: mouse(.leftMouseDragged, to))
+            layer.mouseUp(with: mouse(.leftMouseUp, to))
+            await pause(150)
+        }
+        func types() -> [String] { first.annotations.compactMap(\.type) }
+
+        for (tool, y) in [(PDFViewer.Tool.highlight, 765.0), (.underline, 743.0), (.strikethrough, 721.0)] {
+            viewer.choose(tool)
+            await drag(point(62, y), point(330, y))
+        }
+        check("highlight, underline and strike through", types() == ["Highlight", "Underline", "StrikeOut"], types())
+        check("marking makes the tab unsaved", document.isDirty)
+        for (tool, from, to) in [(PDFViewer.Tool.pen, NSPoint(x: 80, y: 420), NSPoint(x: 220, y: 380)), (.rectangle, NSPoint(x: 260, y: 440), NSPoint(x: 380, y: 370)),
+                                 (.oval, NSPoint(x: 400, y: 440), NSPoint(x: 520, y: 370)), (.arrow, NSPoint(x: 100, y: 300), NSPoint(x: 240, y: 340))] {
+            viewer.choose(tool)
+            await drag(point(from.x, from.y), point(to.x, to.y))
+        }
+        check("draws ink, shapes and an arrow", Array(types().suffix(4)) == ["Ink", "Square", "Circle", "Line"], types())
+        viewer.choose(.text)
+        await drag(point(300, 300), point(300, 300))
+        if let field = layer.subviews.first as? NSTextField { field.stringValue = "Check this" }
+        viewer.pane.finishTyping()
+        check("adds a text box", first.annotations.last?.contents == "Check this", types())
+        await shot("13-pdf", shots)
+        let count = first.annotations.count
+        await pause(100)
+        viewer.undo()
+        check("undo removes the last mark", first.annotations.count == count - 1, first.annotations.count)
+        viewer.redo()
+        check("redo brings it back", first.annotations.count == count, first.annotations.count)
+        await pause(100)
+        viewer.choose(.select)
+        let before = first.annotations.first { $0.type == "Square" }!.bounds
+        await drag(point(before.minX + 2, before.midY), point(before.minX + 42, before.midY))
+        let after = first.annotations.first { $0.type == "Square" }!.bounds
+        check("a shape can be moved", abs(after.minX - before.minX - 40) < 2, "\(before) \(after)")
+        await pause(100)
+        viewer.choose(.eraser)
+        await drag(point(after.minX + 2, after.midY), point(after.minX + 2, after.midY))
+        check("the eraser removes a mark", !types().contains("Square"), types())
+
+        check("saves", model.save(document) && !document.isDirty)
+        let saved = PDFDocument(url: url)?.page(at: 0)
+        // What another reader makes of the saved page.
+        if let picture = saved?.thumbnail(of: NSSize(width: 1190, height: 1684), for: .cropBox).tiffRepresentation, let bitmap = NSBitmapImageRep(data: picture) {
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-saved.png"))
+        }
+        let kinds = saved?.annotations.compactMap(\.type).filter { $0 != "Popup" } ?? []
+        check("the saved file keeps the marks and text", kinds.count == 7 && saved?.string?.contains("quick brown fox") == true, kinds)
+        await pause(100)
+        viewer.query = "lazy dog"
+        viewer.find()
+        check("search finds every line", viewer.matches?.count == 36, "\(String(describing: viewer.matches))")
+        viewer.go(to: 3)
+        await pause(400)
+        check("jumps to a page", viewer.page == 3, viewer.page)
+        model.close(document)
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Everything that needs the language server.
@@ -99,6 +207,14 @@ enum SmokeTest {
             press(36, "\r")
             await pause(200)
             check("import is added", view.string.contains("from pathlib import PurePath") && view.string.hasSuffix("\nPurePath"), view.string)
+            view.undoManager?.undo()
+            await pause(200)
+            check("undo takes back the completion and its import", !view.string.contains("pathlib") && view.string.hasSuffix("\nPurePa"), view.string)
+            check("undo leaves the caret, not a selection", view.selectedRange() == NSRange(location: view.string.utf16.count, length: 0), view.selectedRange())
+            view.undoManager?.redo()
+            await pause(200)
+            check("redo brings both back", view.string.contains("from pathlib import PurePath") && view.string.hasSuffix("\nPurePath"), view.string)
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
         }
         await type("\nx: int = \"no\"\nprint(f\"{gre")
         check("completes inside f-strings", labels().first == "greet", labels().prefix(5))
@@ -106,6 +222,30 @@ enum SmokeTest {
         await type("et(text)}\")")
         await pause(1200)
         check("type errors are reported", document.problems.contains { $0.severity == .warning && $0.message.contains("int") }, document.problems)
+        await type("\ndef broken(a)\n")
+        press(53, "\u{1B}")
+        await pause(1500)
+        let text = view.string as NSString
+        let colon = document.problems.first { $0.message.contains("':'") }
+        check("a missing colon is an error", colon?.severity == .error, document.problems)
+        check("its underline is on text", colon.map { text.substring(with: $0.range) == ")" } == true, colon.map { text.substring(with: $0.range) } ?? "")
+        await shot("b2-problems", shots)
+        let (caret, before) = (view.selectedRange(), view.string)
+        func replace(_ range: NSRange, _ text: String) { view.insertText(text, replacementRange: range) }
+        replace(NSRange(location: 0, length: 0), "\n")
+        let moved = document.problems.first { $0.message.contains("':'") }
+        check("underlines move with their text", moved?.range.location == (colon?.range.location ?? 0) + 1, document.problems)
+        replace(NSRange(location: 0, length: 1), "")
+        let header = (view.string as NSString).range(of: "def broken(a)")
+        if header.location != NSNotFound {
+            replace(NSRange(location: NSMaxRange(header), length: 0), " ")
+            check("the line being typed drops its underline", !document.problems.contains { $0.message.contains("':'") }, document.problems)
+            replace(NSRange(location: NSMaxRange(header), length: 1), "")
+        }
+        check("the text is as before", view.string == before, view.string)
+        view.setSelectedRange(caret)
+        await pause(900)
+        view.undoManager?.undo()
         await type(" # gre")
         check("stays quiet in comments", !editor.assist.isCompleting)
 
@@ -115,6 +255,16 @@ enum SmokeTest {
         await editor.assist.showHover(at: call + 2)
         check("hover explains", !editor.assist.panels.isEmpty)
         await shot("c-hover", shots)
+        if let popup = editor.assist.panels.last {
+            editor.assist.pointer = { NSPoint(x: popup.frame.midX, y: popup.frame.midY) }
+            view.onHover(nil)
+            await pause(900)
+            check("hover stays under the pointer", popup.isVisible)
+            editor.assist.pointer = { NSPoint(x: popup.frame.maxX + 200, y: popup.frame.minY - 200) }
+            await pause(900)
+            check("hover closes once the pointer leaves", !popup.isVisible)
+            editor.assist.pointer = { NSEvent.mouseLocation }
+        }
         editor.assist.dismiss()
 
         // Command and right click, as a real event at the function's place on screen.
@@ -162,6 +312,13 @@ enum SmokeTest {
         for _ in 0..<40 where !model.active!.editor.text.contains("\"a\": 1") { await pause(100) }
         check("formats with ruff", model.active!.editor.text == "x = {\"a\": 1}\n", model.active!.editor.text)
 
+        model.newDocument()
+        model.active!.editor.textView.insertText("import os\n\n\ndef add(item, items=[]):\n    total = 1\n    return itme\n", replacementRange: NSRange(location: 0, length: 0))
+        await pause(2000)
+        let found = model.active!.problems.map(\.message)
+        check("ruff and ty report together", found.contains { $0.contains("imported but unused") } && found.contains { $0.contains("mutable") || $0.contains("data structures") } && found.filter { $0.contains("itme") }.count == 1, found)
+        await shot("b3-lint", shots)
+
         let script = write("script.py", "# /// script\n# dependencies = [\"six\"]\n# ///\nimport six\n\nsix.\n")
         model.open(script)
         await pause(1500)
@@ -180,6 +337,219 @@ enum SmokeTest {
         scripted.editor.assist.dismiss()
         model.showsOutput = false
         for name in ["helper.py", "main.py", "script.py"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+    }
+
+    /// Drags a tab out into its own window, works in both, and puts it back.
+    private static func runWindows(_ model: AppModel, demo: URL, shots: URL) async {
+        guard let workspace = model.workspace else { return check("has a workspace", false) }
+        Preferences.shared.pdfDark = false
+        let folder = demo.appending(path: "windows")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = ["first.py", "second.md", "third.txt"].map { folder.appending(path: $0).standardizedFileURL }
+        for file in files { try? "one\n".write(to: file, atomically: true, encoding: .utf8) }
+        await pause(1500)
+        model.open(folder)
+        for file in files { model.open(file) }
+        await pause(1000)
+
+        let first = model.documents[0]
+        model.activate(first)
+        await pause(300)
+        first.editor.textView.insertText("edited ", replacementRange: NSRange(location: 0, length: 0))
+        workspace.moveToNewWindow(first, at: NSPoint(x: 500, y: 700))
+        await pause(1500)
+        guard let second = workspace.others.first, let window = second.window else { return check("a new window opens", false, workspace.others.count) }
+        check("a new window opens", window.isVisible && window !== model.window)
+        check("the tab moved", second.documents.map(\.name) == ["first.py"] && model.documents.map(\.name) == ["second.md", "third.txt"],
+              "\(second.documents.map(\.name)) \(model.documents.map(\.name))")
+        check("it appears where it was dropped", abs(window.frame.minX - 340) < 2, window.frame)
+        func hasSidebar(_ view: NSView?) -> Bool { view.map { $0 is NSSplitView || $0.subviews.contains { hasSidebar($0) } } ?? false }
+        check("only the main window has a sidebar", hasSidebar(model.window?.contentView) && !hasSidebar(window.contentView))
+        check("the editor is in the new window", first.editor.textView.window === window)
+        // Started from a script the app may not be let to the front, so say what AppKit would.
+        func focus(_ window: NSWindow?) { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
+        focus(model.window)
+        check("menus follow the main window", workspace.front === model)
+        focus(window)
+        check("menus follow the new window", workspace.front === second)
+        first.editor.textView.undoManager?.undo()
+        await pause(100)
+        check("undo history comes along", first.editor.text == "one\n" && !first.isDirty, first.editor.text)
+        first.editor.textView.insertText("kept ", replacementRange: NSRange(location: 0, length: 0))
+        await pause(100)
+        check("saves from the new window", second.save(first) && (try? String(contentsOf: files[0], encoding: .utf8))?.hasPrefix("kept ") == true)
+
+        model.window?.makeKeyAndOrderFront(nil)
+        await pause(300)
+        model.open(files[0])
+        await pause(300)
+        check("opening it again makes no second copy", model.documents.count == 2 && second.active === first, model.documents.map(\.name))
+
+        workspace.openInNewWindow(files[1], from: model, at: NSPoint(x: 900, y: 650))
+        await pause(1500)
+        check("a second file gets a third window", workspace.others.count == 2 && model.documents.map(\.name) == ["third.txt"], workspace.others.count)
+
+        await shot("14-main-window", shots)
+        for (index, other) in workspace.others.enumerated() {
+            guard let view = other.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "14-window-\(index).png"))
+        }
+
+        // A real drag of the only tab left, out of the main window.
+        func drag(_ window: NSWindow, _ from: NSPoint, _ to: NSPoint) async {
+            func post(_ type: NSEvent.EventType, _ place: NSPoint) {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            post(.leftMouseDown, from)
+            await pause(100)
+            for step in 1...8 {
+                let t = CGFloat(step) / 8
+                post(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+                await pause(40)
+            }
+            post(.leftMouseUp, to)
+            await pause(1500)
+        }
+        guard let main = model.window else { return check("the main window is known", false) }
+        NSApp.activate()
+        main.makeKeyAndOrderFront(nil)
+        await pause(500)
+        let before = main.frame
+        let tab = NSPoint(x: model.sidebarWidth + 50, y: main.frame.height - 26)
+        await drag(main, tab, NSPoint(x: tab.x + 200, y: tab.y - 300))
+        check("dragging a tab down opens it in a window", workspace.others.count == 3 && model.documents.isEmpty, "\(workspace.others.count) \(model.documents.map(\.name))")
+        check("the drag did not move the main window", main.frame == before, main.frame)
+
+        if let third = workspace.others.last, let document = third.documents.first {
+            workspace.move(document, to: model)
+            await pause(800)
+            check("a tab can go back, closing the empty window", model.documents.map(\.name) == ["third.txt"] && workspace.others.count == 2, workspace.others.count)
+        }
+        window.standardWindowButton(.closeButton)?.performClick(nil)
+        await pause(800)
+        check("the close button closes only that window", workspace.others.count == 1 && !window.isVisible && model.window?.isVisible == true, workspace.others.count)
+        workspace.others.first?.window?.performClose(nil)
+        await pause(800)
+        check("closing loses no window state", workspace.others.isEmpty && workspace.front === model, workspace.others.count)
+        // A file from the tree. The system's drag cannot be scripted, so: a click, then where a drag would end.
+        main.makeKeyAndOrderFront(nil)
+        await pause(300)
+        let row = NSPoint(x: 60, y: main.frame.height - 71)
+        await drag(main, row, row)
+        check("a click in the tree still opens the file", model.active?.name == "first.py", model.active?.name ?? "")
+        let count = workspace.others.count
+        workspace.drop(files[0], from: model, at: main.convertPoint(toScreen: row))
+        check("let go over the tree, nothing happens", workspace.others.count == count)
+        workspace.drop(files[0], from: model, at: NSPoint(x: main.frame.midX, y: main.frame.midY))
+        await pause(1200)
+        check("let go over the content, it opens in a window", workspace.others.count == count + 1 && workspace.others.last?.documents.map(\.name) == ["first.py"],
+              workspace.others.map { $0.documents.map(\.name) })
+        workspace.others.last?.window?.performClose(nil)
+        await pause(800)
+
+        // A PDF keeps its tools in a window of its own.
+        let paper = folder.appending(path: "paper.pdf").standardizedFileURL
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        if let context = CGContext(paper as CFURL, mediaBox: &box, nil) {
+            context.beginPDFPage(nil)
+            context.fill([CGRect(x: 60, y: 700, width: 300, height: 20)])
+            context.endPDFPage()
+            context.closePDF()
+        }
+        model.open(paper)
+        await pause(1200)
+        if let document = model.active, let viewer = document.pdf {
+            workspace.moveToNewWindow(document)
+            await pause(1500)
+            let other = workspace.others.last
+            check("a PDF moves with its pages", other?.window != nil && viewer.pane.window === other?.window && viewer.pageCount == 1,
+                  "others \(workspace.others.count), window \(String(describing: other?.window)), pane \(String(describing: viewer.pane.window)), main \(String(describing: model.window)), pages \(viewer.pageCount)")
+            // Back and forth between windows, as dragging a tab does. The pages must come along each time.
+            func ink() -> Int {
+                let pages = viewer.pane.view
+                guard let picture = pages.bitmapImageRepForCachingDisplay(in: pages.bounds) else { return 0 }
+                pages.cacheDisplay(in: pages.bounds, to: picture)
+                var found = 0
+                for x in stride(from: 0, to: picture.pixelsWide, by: 4) {
+                    for y in stride(from: 0, to: picture.pixelsHigh, by: 4) where (picture.colorAt(x: x, y: y)?.brightnessComponent ?? 1) < 0.2 { found += 1 }
+                }
+                return found
+            }
+            for round in 1...4 {
+                if round % 2 == 1 {
+                    workspace.move(document, to: model)
+                } else {
+                    workspace.moveToNewWindow(document, at: NSPoint(x: 300 + 40 * round, y: 600))
+                }
+                await pause(900)
+                let size = viewer.pane.frame.size, host = viewer.pane.superview?.bounds.size ?? .zero
+                check("round \(round): the pane fills its window", viewer.pane.window != nil && size.width > 300 && size == host, "\(size) \(host)")
+                check("round \(round): the pages are drawn", viewer.pane.view.frame.width > 200 && ink() > 300, ink())
+            }
+            // How a ring looks, close up.
+            if let page = viewer.pdf?.page(at: 0) {
+                let ring = PDFAnnotation(bounds: NSRect(x: 80, y: 600, width: 200, height: 120), forType: .circle, withProperties: nil)
+                ring.color = PDFViewer.inkColors[0].1
+                let border = PDFBorder()
+                border.lineWidth = 2.5
+                ring.border = border
+                viewer.add([(ring, page)], named: "Oval")
+                // PDFKit's own drawing of the page, four times as large as on paper.
+                let scale: CGFloat = 4, box = page.bounds(for: .mediaBox)
+                if let context = CGContext(data: nil, width: Int(box.width * scale), height: Int(box.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    context.setFillColor(.white)
+                    context.fill(CGRect(x: 0, y: 0, width: box.width * scale, height: box.height * scale))
+                    context.scaleBy(x: scale, y: scale)
+                    page.draw(with: .mediaBox, to: context)
+                    if let image = context.makeImage()?.cropping(to: CGRect(x: 40 * scale, y: (842 - 740) * scale, width: 280 * scale, height: 160 * scale)) {
+                        try? image.pngData?.write(to: shots.appending(path: "15-ring.png"))
+                    }
+                }
+                func scales(_ layer: CALayer?) -> [CGFloat] { (layer.map { [$0.contentsScale] + ($0.sublayers ?? []).flatMap(scales) } ?? []) }
+                let seen = Set(scales(viewer.pane.layer))
+                print("     layer scales in the PDF pane: \(seen.sorted()), window scale \(viewer.pane.window?.backingScaleFactor ?? 0)")
+                viewer.zoom(to: 3)
+                viewer.pane.view.go(to: NSRect(x: 60, y: 560, width: 260, height: 200), on: page)
+                await pause(1200)
+                func effects(_ layer: CALayer) -> [CGFloat] {
+                    (String(describing: type(of: layer)).hasSuffix("AnnotationEffect") ? [layer.contentsScale] : []) + (layer.sublayers ?? []).flatMap(effects)
+                }
+                let marks = viewer.pane.view.layer.map(effects) ?? []
+                check("marks are drawn at the zoom, as the pages are", !marks.isEmpty && marks.allSatisfy { $0 >= 5.9 }, marks)
+                viewer.zoom(to: 2)
+                await pause(600)
+                let after = Set(scales(viewer.pane.layer))
+                check("no layer draws below the screen's scale", after.allSatisfy { $0 >= (viewer.pane.window?.backingScaleFactor ?? 1) }, after.sorted())
+                // The same ring as the reader sees it, zoomed in.
+                viewer.zoom(to: 2)
+                await pause(500)
+                viewer.pane.view.go(to: NSRect(x: 60, y: 560, width: 260, height: 200), on: page)
+                await pause(800)
+                let live = viewer.pane.view
+                if let picture = live.bitmapImageRepForCachingDisplay(in: live.bounds) {
+                    live.cacheDisplay(in: live.bounds, to: picture)
+                    try? picture.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "15-ring-live.png"))
+                }
+                viewer.zoom(to: 1)
+            }
+            viewer.choose(.highlight)
+            viewer.toggleDark()
+            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2)
+            if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                await pause(500)
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "14-pdf-window.png"))
+            }
+            // What is really on screen, filters included.
+            viewer.toggleDark()
+            check("and back to light", viewer.pane.contentFilters.isEmpty)
+        } else {
+            check("a PDF opens", false)
+        }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private static func run(_ model: AppModel, demo: URL, shots: URL) async {
@@ -584,6 +954,8 @@ enum SmokeTest {
         type(" # don't")
         check("apostrophes in words", scratch.editor.text.hasSuffix("# don't"), scratch.editor.text.debugDescription)
 
+        await runPDF(model, demo: demo, shots: shots)
+
         // A large graph must stay responsive.
         let big = demo.appending(path: "big.ttl")
         var text = "@prefix ex: <http://example.org/> .\n"
@@ -597,7 +969,7 @@ enum SmokeTest {
         await pause(500)
         print("     big file: keystroke \(clock.measure { bigView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0)) })")
         await pause(5000)
-        check("big file reports the error", model.active!.problems.count == 1, model.active!.problems.count)
+        check("big file reports the error", model.active!.problems.count == 1, "\(model.active!.problems.count), completion list open: \(model.active!.editor.assist.isCompleting)")
         await shot("7-big", shots)
         try? FileManager.default.removeItem(at: big)
     }

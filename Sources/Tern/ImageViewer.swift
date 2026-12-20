@@ -12,7 +12,7 @@ final class ImageViewer {
     }
 
     /// The file types that open as a picture instead of as text.
-    static let types: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "ico", "icns", "avif", "svg", "pdf"]
+    static let types: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "ico", "icns", "avif", "svg"]
     static let stops: [CGFloat] = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 32, 64]
 
     static func opens(_ url: URL) -> Bool { types.contains(url.pathExtension.lowercased()) }
@@ -427,20 +427,4 @@ private final class CheckerView: NSView {
 
     private static let light = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.20, alpha: 1) : NSColor(white: 1, alpha: 1) }
     private static let dark = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.92, alpha: 1) }
-}
-
-/// Puts a document's picture in the window. Each document keeps its own pane, with its zoom and place.
-struct ImageHost: NSViewRepresentable {
-    let pane: ImagePane
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ host: NSView, context: Context) {
-        guard pane.superview !== host else { return }
-        host.subviews.forEach { $0.removeFromSuperview() }
-        pane.frame = host.bounds
-        pane.autoresizingMask = [.width, .height]
-        host.addSubview(pane)
-        DispatchQueue.main.async { pane.window?.makeFirstResponder(pane) }
-    }
 }

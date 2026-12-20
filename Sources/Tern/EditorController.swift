@@ -21,6 +21,8 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     private var semantic: [Token] = []
     private var unused: [NSRange] = []
     private var occurrences: [NSRange] = []
+    /// The message written after each line with a problem.
+    private var notes: [Int: (problem: Problem, count: Int)] = [:]
     private var hasOccurrences = false
     private(set) lazy var assist = Assist(editor: self, document: document)
     var onSelectionChange: () -> Void = {}
@@ -82,6 +84,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         textView.autoresizingMask = [.width]
         textView.setAccessibilityLabel("Editor")
         textView.currentLineRect = { [weak self] in self?.currentLineRect() }
+        textView.drawNotes = { [weak self] in self?.drawNotes(in: $0) }
         pane.gutter.editor = self
 
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -158,6 +161,9 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
         edited.record(range, delta: delta, in: textStorage.mutableString)
+        // `lines` still describes the old text here.
+        let followed = Lint.following(document.problems, range: range, delta: delta, old: lines)
+        if followed != document.problems { document.problems = followed }
         let oldEnd = NSMaxRange(range) - delta
         func shifted(_ old: NSRange) -> NSRange? {
             if NSMaxRange(old) < range.location { return old }
@@ -167,6 +173,34 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         semantic = semantic.compactMap { token in shifted(token.range).map { Token(range: $0, kind: token.kind) } }
         unused = unused.compactMap(shifted)
         occurrences = occurrences.compactMap(shifted)
+    }
+
+    /// Writes each line's problem after its text.
+    func drawNotes(in dirty: NSRect) {
+        guard !notes.isEmpty, storage.length > 0 else { return }
+        let font = Theme.font(size: max(9, fontSize - 2))
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        for (line, note) in notes where line <= lines.count {
+            let range = lines.range(ofLine: line)
+            let end = NSMaxRange(range)
+            guard range.length > 0, end <= storage.length else { continue }
+            let glyph = layoutManager.glyphIndexForCharacter(at: end - 1)
+            let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            let origin = textView.textContainerOrigin
+            let left = used.maxX + origin.x + 24
+            let message = note.count > 1 ? "\(note.problem.message)  +\(note.count - 1)" : note.problem.message
+            let color = note.problem.severity.nsColor
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
+            let size = (message as NSString).size(withAttributes: attributes)
+            // Long lines keep a readable stretch of the message, reached by scrolling.
+            let width = min(size.width, max(textView.visibleRect.maxX - left - 12, 260))
+            let box = NSRect(x: left, y: used.minY + origin.y + (lineHeight - size.height) / 2, width: width, height: size.height)
+            guard box.insetBy(dx: -6, dy: -2).intersects(dirty) else { continue }
+            color.withAlphaComponent(0.1).setFill()
+            NSBezierPath(roundedRect: box.insetBy(dx: -6, dy: -1), xRadius: 4, yRadius: 4).fill()
+            (message as NSString).draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
+        }
     }
 
     func apply(_ edits: [LSP.TextEdit]) {
@@ -201,6 +235,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     private func refresh() {
         version += 1
         lines = LineIndex(storage.mutableString)
+        updateNotes()
         let digits = max(3, String(lines.count).count)
         pane.gutterWidth = CGFloat(digits) * fontSize * 0.62 + 24
         updateCaret()
@@ -248,7 +283,24 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         paintVisible()
     }
 
+    /// Code the linter finds unused, dimmed along with the server's.
+    func addUnused(_ ranges: [NSRange], version: Int) {
+        guard version == self.version else { return }
+        unused += ranges.filter { !unused.contains($0) }
+    }
+
+    private func updateNotes() {
+        notes = [:]
+        // Errors come first, so the first problem of a line is the one to show.
+        for problem in document.problems {
+            let line = lines.line(at: problem.range.location)
+            if notes[line] == nil { notes[line] = (problem, 1) } else { notes[line]?.count += 1 }
+        }
+        textView.needsDisplay = true
+    }
+
     func problemsChanged() {
+        updateNotes()
         repaint()
         pane.gutter.needsDisplay = true
     }
