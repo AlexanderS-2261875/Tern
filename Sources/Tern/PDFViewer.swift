@@ -290,6 +290,12 @@ final class PDFViewer {
         pane.view.scrollSelectionToVisible(nil)
     }
 
+    /// Shows the pages light on dark, in every PDF. The file itself is not touched.
+    func toggleDark() {
+        Preferences.shared.pdfDark.toggle()
+        NotificationCenter.default.post(name: PDFPane.lookChanged, object: nil)
+    }
+
     func clearSearch() {
         found = []
         matches = nil
@@ -323,12 +329,33 @@ final class PDFPane: NSView {
         message.translatesAutoresizingMaskIntoConstraints = false
         [thumbnails, view, layerView, message].forEach(addSubview)
         NSLayoutConstraint.activate([message.centerXAnchor.constraint(equalTo: centerXAnchor), message.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshLook), name: Self.lookChanged, object: nil)
+        refreshLook()
         NotificationCenter.default.addObserver(self, selector: #selector(moved), name: .PDFViewPageChanged, object: view)
         NotificationCenter.default.addObserver(self, selector: #selector(moved), name: .PDFViewScaleChanged, object: view)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled(_:)), name: NSView.boundsDidChangeNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    static let lookChanged = Notification.Name("TernPDFLookChanged")
+    private var isDark = false
+
+    /// Dark pages: everything under this view is inverted as it is drawn, and the hues turned back so
+    /// colors stay themselves. What is drawn is not changed, so saved marks keep their real colors.
+    @objc private func refreshLook() {
+        let dark = Preferences.shared.pdfDark
+        wantsLayer = true
+        if dark != isDark || contentFilters.isEmpty == dark {
+            isDark = dark
+            let invert = CIFilter(name: "CIColorInvert")!
+            let hue = CIFilter(name: "CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])!
+            contentFilters = dark ? [invert, hue] : []
+        }
+        // The space around the pages is inverted too, so it starts out the other way.
+        view.backgroundColor = dark ? NSColor(white: 0.88, alpha: 1) : Theme.panel
+        thumbnails.backgroundColor = dark ? NSColor(white: 0.9, alpha: 1) : Theme.background
+    }
 
     override func layout() {
         super.layout()
@@ -367,9 +394,31 @@ final class PDFPane: NSView {
         viewer.report()
     }
 
+    /// Where the reader was when the pane left a window, so it is still there in the next one.
+    private var leftAt: PDFDestination?
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if window != nil, newWindow == nil || newWindow !== window, view.document != nil { leftAt = view.currentDestination }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         needsLayout = true
+        guard window != nil, view.document != nil else { return }
+        // PDFKit stays blank when it is moved to another window until it is made to lay out and draw again.
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, window != nil else { return }
+                layoutSubtreeIfNeeded()
+                view.layoutDocumentView()
+                if let leftAt { view.go(to: leftAt) }
+                [view, thumbnails, layerView].forEach { $0.needsDisplay = true }
+                view.documentView?.needsDisplay = true
+                viewer.report()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.leftAt = nil }
     }
 
     // MARK: Keys
@@ -764,6 +813,8 @@ struct PDFToolbar: View {
             if viewer.isProtected {
                 Text("Protected PDF: read only").font(.system(size: 11)).foregroundStyle(Paint.secondary).padding(.leading, 8)
             }
+            divider
+            button("moon", "Dark Pages", help: "Show the pages light on dark (⌥⌘I). The file does not change", isOn: Preferences.shared.pdfDark) { viewer.toggleDark() }
             Spacer(minLength: 8)
             search
         }

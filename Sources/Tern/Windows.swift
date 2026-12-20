@@ -120,7 +120,7 @@ struct DetachedWindow: View {
 
     var body: some View {
         if let id, let model = workspace.model(id) {
-            ContentView(model: model, showsSidebar: false).frame(minWidth: 480, minHeight: 320)
+            ContentView(model: model).frame(minWidth: 480, minHeight: 320)
         }
     }
 }

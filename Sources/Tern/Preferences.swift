@@ -7,6 +7,9 @@ final class Preferences {
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
+    /// Whether PDF pages are shown light on dark. Only the view changes, never the file.
+    var pdfDark: Bool { didSet { defaults.set(pdfDark, forKey: "pdfDark") } }
+
     var fontSize: CGFloat { didSet { defaults.set(Double(fontSize), forKey: "fontSize") } }
 
     /// The tabs a project had open. Loose files are kept under the empty path.
@@ -51,5 +54,6 @@ final class Preferences {
     private init() {
         let stored = defaults.double(forKey: "fontSize")
         fontSize = stored > 0 ? stored : 13
+        pdfDark = defaults.bool(forKey: "pdfDark")
     }
 }

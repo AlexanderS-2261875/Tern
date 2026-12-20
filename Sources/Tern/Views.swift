@@ -8,20 +8,48 @@ struct ContentView: View {
     @State private var columns: NavigationSplitViewVisibility
     @Environment(\.openWindow) private var openWindow
 
-    init(model: AppModel, showsSidebar: Bool = true) {
+    init(model: AppModel) {
         self.model = model
-        _columns = State(initialValue: showsSidebar ? .automatic : .detailOnly)
+        _columns = State(initialValue: .automatic)
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            Sidebar(model: model)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 232, max: 420)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxX } action: { model.sidebarWidth = max(0, $0) }
-        } detail: {
+        Group {
+            if model.isMain {
+                NavigationSplitView(columnVisibility: $columns) {
+                    Sidebar(model: model)
+                        .navigationSplitViewColumnWidth(min: 170, ideal: 232, max: 420)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxX } action: { model.sidebarWidth = max(0, $0) }
+                } detail: {
+                    detail
+                }
+            } else {
+                // A window dragged out holds its files and their tools, not the project's tree.
+                detail
+            }
+        }
+        .navigationTitle(model.isMain ? model.folder?.lastPathComponent ?? "Tern" : model.active?.name ?? "Tern")
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .tint(Paint.accent)
+        .overlay(alignment: .top) {
+            Group {
+                if let palette = model.palette {
+                    PaletteView(model: model, palette: palette).id(palette.title)
+                } else if let prompt = model.prompt {
+                    PromptView(model: model, prompt: prompt).id(prompt.id)
+                }
+            }
+            .padding(.top, 20)
+        }
+        .background(WindowSetup(model: model))
+        .onAppear { if model.isMain { model.workspace?.openWindow = { openWindow(id: "file", value: $0) } } }
+    }
+
+    private var detail: some View {
             VStack(spacing: 0) {
-                // Without the sidebar, the window buttons sit where the first tab would.
-                TopBar(model: model).padding(.leading, columns == .detailOnly ? 124 : 0)
+                // The window buttons take the start of the row: alone, or with the sidebar button when the sidebar is hidden.
+                TopBar(model: model).padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
                 if let viewer = model.active?.viewer {
                     PaneHost(pane: viewer.pane, focus: viewer.pane)
                 } else if let pdf = model.active?.pdf {
@@ -52,23 +80,6 @@ struct ContentView: View {
             }
             .background(Paint.background)
             .ignoresSafeArea(.container, edges: .top)
-        }
-        .navigationTitle(model.folder?.lastPathComponent ?? "Tern")
-        .toolbar(removing: .title)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .tint(Paint.accent)
-        .overlay(alignment: .top) {
-            Group {
-                if let palette = model.palette {
-                    PaletteView(model: model, palette: palette).id(palette.title)
-                } else if let prompt = model.prompt {
-                    PromptView(model: model, prompt: prompt).id(prompt.id)
-                }
-            }
-            .padding(.top, 20)
-        }
-        .background(WindowSetup(model: model))
-        .onAppear { if model.isMain { model.workspace?.openWindow = { openWindow(id: "file", value: $0) } } }
     }
 }
 
@@ -198,12 +209,19 @@ private struct PaneHost: NSViewRepresentable {
             if window != nil { adopt() }
         }
 
+        /// Sized by hand: a pane put in before the window had a size would never learn it from resizing.
+        override func layout() {
+            super.layout()
+            pane?.frame = bounds
+        }
+
         func adopt() {
             guard let pane, pane.superview !== self, window != nil || pane.window == nil else { return }
             subviews.forEach { $0.removeFromSuperview() }
             pane.frame = bounds
-            pane.autoresizingMask = [.width, .height]
+            pane.autoresizingMask = []
             addSubview(pane)
+            needsLayout = true
             if let focus { DispatchQueue.main.async { focus.window?.makeFirstResponder(focus) } }
         }
     }

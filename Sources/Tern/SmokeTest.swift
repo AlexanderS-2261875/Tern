@@ -362,6 +362,8 @@ enum SmokeTest {
         check("the tab moved", second.documents.map(\.name) == ["first.py"] && model.documents.map(\.name) == ["second.md", "third.txt"],
               "\(second.documents.map(\.name)) \(model.documents.map(\.name))")
         check("it appears where it was dropped", abs(window.frame.minX - 340) < 2, window.frame)
+        func hasSidebar(_ view: NSView?) -> Bool { view.map { $0 is NSSplitView || $0.subviews.contains { hasSidebar($0) } } ?? false }
+        check("only the main window has a sidebar", hasSidebar(model.window?.contentView) && !hasSidebar(window.contentView))
         check("the editor is in the new window", first.editor.textView.window === window)
         // Started from a script the app may not be let to the front, so say what AppKit would.
         func focus(_ window: NSWindow?) { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window) }
@@ -463,12 +465,39 @@ enum SmokeTest {
             let other = workspace.others.last
             check("a PDF moves with its pages", other?.window != nil && viewer.pane.window === other?.window && viewer.pageCount == 1,
                   "others \(workspace.others.count), window \(String(describing: other?.window)), pane \(String(describing: viewer.pane.window)), main \(String(describing: model.window)), pages \(viewer.pageCount)")
+            // Back and forth between windows, as dragging a tab does. The pages must come along each time.
+            func ink() -> Int {
+                let pages = viewer.pane.view
+                guard let picture = pages.bitmapImageRepForCachingDisplay(in: pages.bounds) else { return 0 }
+                pages.cacheDisplay(in: pages.bounds, to: picture)
+                var found = 0
+                for x in stride(from: 0, to: picture.pixelsWide, by: 4) {
+                    for y in stride(from: 0, to: picture.pixelsHigh, by: 4) where (picture.colorAt(x: x, y: y)?.brightnessComponent ?? 1) < 0.2 { found += 1 }
+                }
+                return found
+            }
+            for round in 1...4 {
+                if round % 2 == 1 {
+                    workspace.move(document, to: model)
+                } else {
+                    workspace.moveToNewWindow(document, at: NSPoint(x: 300 + 40 * round, y: 600))
+                }
+                await pause(900)
+                let size = viewer.pane.frame.size, host = viewer.pane.superview?.bounds.size ?? .zero
+                check("round \(round): the pane fills its window", viewer.pane.window != nil && size.width > 300 && size == host, "\(size) \(host)")
+                check("round \(round): the pages are drawn", viewer.pane.view.frame.width > 200 && ink() > 300, ink())
+            }
             viewer.choose(.highlight)
+            viewer.toggleDark()
+            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2 && !document.isDirty)
             if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 await pause(500)
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "14-pdf-window.png"))
             }
+            // What is really on screen, filters included.
+            viewer.toggleDark()
+            check("and back to light", viewer.pane.contentFilters.isEmpty)
         } else {
             check("a PDF opens", false)
         }

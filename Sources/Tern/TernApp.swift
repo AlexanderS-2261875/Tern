@@ -142,6 +142,9 @@ private struct EditorCommands: Commands {
                         .disabled(model.active?.pdf.map(\.isProtected) ?? true)
                 }
             }
+            Divider()
+            Toggle("Dark Pages", isOn: Binding { Preferences.shared.pdfDark } set: { _ in model.active?.pdf?.toggleDark() })
+                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(model.active?.pdf == nil)
         }
         CommandMenu("Run") {
             Button("Run File") { model.run() }.keyboardShortcut("r").disabled(!model.canRun || model.runner.isRunning)
