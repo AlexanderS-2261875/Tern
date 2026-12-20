@@ -194,6 +194,7 @@ final class PDFViewer {
         guard !annotations.isEmpty else { return }
         for (annotation, page) in annotations { page.addAnnotation(annotation) }
         register(name) { $0.remove(annotations, named: name) }
+        pane.fixScale()
     }
 
     func remove(_ annotations: [(PDFAnnotation, PDFPage)], named name: String = "Delete") {
@@ -394,6 +395,33 @@ final class PDFPane: NSView {
         viewer.report()
     }
 
+    private var fixesScale = false
+
+    /// PDFKit's layers made while the pane had no window, or before it moved to another one, keep drawing at
+    /// one pixel per point and look blurry on a sharp screen. This brings them up to the screen's scale.
+    func fixScale() {
+        guard !fixesScale else { return }
+        fixesScale = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            fixesScale = false
+            guard let scale = window?.backingScaleFactor else { return }
+            func fix(_ layer: CALayer) {
+                if layer.contentsScale < scale {
+                    layer.contentsScale = scale
+                    layer.setNeedsDisplay()
+                }
+                layer.sublayers?.forEach(fix)
+            }
+            [view, thumbnails].compactMap(\.layer).forEach(fix)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        fixScale()
+    }
+
     /// Where the reader was when the pane left a window, so it is still there in the next one.
     private var leftAt: PDFDestination?
 
@@ -415,6 +443,7 @@ final class PDFPane: NSView {
                 if let leftAt { view.go(to: leftAt) }
                 [view, thumbnails, layerView].forEach { $0.needsDisplay = true }
                 view.documentView?.needsDisplay = true
+                fixScale()
                 viewer.report()
             }
         }
@@ -459,11 +488,13 @@ final class PDFPane: NSView {
     @objc private func moved() {
         viewer.report()
         layerView.needsDisplay = true
+        fixScale()
     }
 
     @objc private func scrolled(_ note: Notification) {
         guard let clip = note.object as? NSView, clip.isDescendant(of: view) else { return }
         layerView.moved()
+        fixScale()
     }
 }
 

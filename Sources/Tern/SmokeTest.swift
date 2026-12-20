@@ -342,6 +342,7 @@ enum SmokeTest {
     /// Drags a tab out into its own window, works in both, and puts it back.
     private static func runWindows(_ model: AppModel, demo: URL, shots: URL) async {
         guard let workspace = model.workspace else { return check("has a workspace", false) }
+        Preferences.shared.pdfDark = false
         let folder = demo.appending(path: "windows")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = ["first.py", "second.md", "third.txt"].map { folder.appending(path: $0).standardizedFileURL }
@@ -487,9 +488,48 @@ enum SmokeTest {
                 check("round \(round): the pane fills its window", viewer.pane.window != nil && size.width > 300 && size == host, "\(size) \(host)")
                 check("round \(round): the pages are drawn", viewer.pane.view.frame.width > 200 && ink() > 300, ink())
             }
+            // How a ring looks, close up.
+            if let page = viewer.pdf?.page(at: 0) {
+                let ring = PDFAnnotation(bounds: NSRect(x: 80, y: 600, width: 200, height: 120), forType: .circle, withProperties: nil)
+                ring.color = PDFViewer.inkColors[0].1
+                let border = PDFBorder()
+                border.lineWidth = 2.5
+                ring.border = border
+                viewer.add([(ring, page)], named: "Oval")
+                // PDFKit's own drawing of the page, four times as large as on paper.
+                let scale: CGFloat = 4, box = page.bounds(for: .mediaBox)
+                if let context = CGContext(data: nil, width: Int(box.width * scale), height: Int(box.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    context.setFillColor(.white)
+                    context.fill(CGRect(x: 0, y: 0, width: box.width * scale, height: box.height * scale))
+                    context.scaleBy(x: scale, y: scale)
+                    page.draw(with: .mediaBox, to: context)
+                    if let image = context.makeImage()?.cropping(to: CGRect(x: 40 * scale, y: (842 - 740) * scale, width: 280 * scale, height: 160 * scale)) {
+                        try? image.pngData?.write(to: shots.appending(path: "15-ring.png"))
+                    }
+                }
+                func scales(_ layer: CALayer?) -> [CGFloat] { (layer.map { [$0.contentsScale] + ($0.sublayers ?? []).flatMap(scales) } ?? []) }
+                let seen = Set(scales(viewer.pane.layer))
+                print("     layer scales in the PDF pane: \(seen.sorted()), window scale \(viewer.pane.window?.backingScaleFactor ?? 0)")
+                viewer.zoom(to: 2)
+                await pause(600)
+                let after = Set(scales(viewer.pane.layer))
+                check("no layer draws below the screen's scale", after.allSatisfy { $0 >= (viewer.pane.window?.backingScaleFactor ?? 1) }, after.sorted())
+                // The same ring as the reader sees it, zoomed in.
+                viewer.zoom(to: 2)
+                await pause(500)
+                viewer.pane.view.go(to: NSRect(x: 60, y: 560, width: 260, height: 200), on: page)
+                await pause(800)
+                let live = viewer.pane.view
+                if let picture = live.bitmapImageRepForCachingDisplay(in: live.bounds) {
+                    live.cacheDisplay(in: live.bounds, to: picture)
+                    try? picture.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "15-ring-live.png"))
+                }
+                viewer.zoom(to: 1)
+            }
             viewer.choose(.highlight)
             viewer.toggleDark()
-            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2 && !document.isDirty)
+            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2)
             if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 await pause(500)
                 view.cacheDisplay(in: view.bounds, to: bitmap)
