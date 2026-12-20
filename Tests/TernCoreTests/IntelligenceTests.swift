@@ -127,3 +127,34 @@ struct LSPTests {
         #expect(signature.active == NSRange(location: 9, length: 6))
     }
 }
+
+struct LintTests {
+    @Test func readsRuffInCharacters() throws {
+        let data = Data(#"[{"code":"F821","message":"Undefined name `y`","location":{"row":1,"column":6},"end_location":{"row":1,"column":7}},{"code":"F401","message":"`os` imported but unused","location":{"row":2,"column":8},"end_location":{"row":2,"column":10}}]"#.utf8)
+        let result = try #require(Lint.problems(from: data, text: "\"😀\"; y\nimport os"))
+        #expect(result.problems.map(\.severity) == [.error, .warning])
+        #expect(result.problems[0].range == NSRange(location: 6, length: 1))
+        #expect(result.unused == [NSRange(location: 15, length: 2)])
+    }
+
+    @Test func underlinesLandOnText() {
+        let text = "def f(a)\n    pass\n"
+        let moved = Lint.visible([Problem(.error, "Expected ':'", range: NSRange(location: 8, length: 1))], in: text)
+        #expect(moved[0].range == NSRange(location: 7, length: 1))
+    }
+
+    @Test func problemsStayOnTheirText() {
+        let old = LineIndex("a = x\nb = y\nc = z")
+        let problems = [4, 10, 16].map { Problem(.error, "\($0)", range: NSRange(location: $0, length: 1)) }
+        // Two characters typed after "b = y".
+        let followed = Lint.following(problems, range: NSRange(location: 11, length: 2), delta: 2, old: old)
+        #expect(followed.map(\.range.location) == [4, 18])
+    }
+
+    @Test func mergeDropsRepeats() {
+        let range = NSRange(location: 0, length: 1)
+        let checker = [Problem(.error, "Name 'y' used when not defined", range: range)]
+        let lint = [Problem(.error, "Undefined name 'y'", range: range), Problem(.warning, "Unused", range: range)]
+        #expect(Lint.merge(checker, lint, text: "y").map(\.message) == ["Name 'y' used when not defined", "Unused"])
+    }
+}

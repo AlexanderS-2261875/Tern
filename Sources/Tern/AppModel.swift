@@ -728,8 +728,8 @@ final class AppModel {
             // Inline script metadata may have been typed or removed.
             updateChoice(document)
             let version = document.editor.version
-            let problems = await problems(for: document)
-            guard !Task.isCancelled, version == document.editor.version, problems != document.problems else { return }
+            let problems = Lint.visible(await problems(for: document), in: document.editor.text)
+            guard !Task.isCancelled, version == document.editor.version else { return }
             document.problems = problems
             document.editor.problemsChanged()
         }
@@ -739,8 +739,32 @@ final class AppModel {
         let (text, language) = (document.editor.text, document.language)
         guard language == .python else { return await Self.check(text, language) }
         if document.choice == .script { await findScriptEnvironment(document) }
-        if let problems = await serverProblems(for: document) { return problems }
-        return await parserProblems(for: document, text: text)
+        // Installed packages are for reading; their problems are not the user's.
+        let isInstalled = document.url.map { $0.path.contains("/site-packages/") || $0.path.contains("/.cache/") } ?? false
+        async let lint = lintProblems(for: document, text: text)
+        let version = document.editor.version
+        let checked: [Problem]
+        if let problems = await serverProblems(for: document) {
+            checked = problems
+        } else {
+            checked = await parserProblems(for: document, text: text)
+        }
+        let found = await lint
+        if isInstalled { return [] }
+        if let found { document.editor.addUnused(found.unused, version: version) }
+        return Lint.merge(checked, found?.problems ?? [], text: text)
+    }
+
+    /// What Ruff says, or nil if it cannot run. Ruff only reads the code.
+    private func lintProblems(for document: Document, text: String) async -> (problems: [Problem], unused: [NSRange])? {
+        guard let uv = tools.uv else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var arguments = ["tool", "run", "ruff", "check", "--output-format", "json", "--exit-zero", "--no-fix", "--no-cache",
+                         "--stdin-filename", document.url?.path ?? "untitled.py"]
+        if !Lint.isConfigured(at: document.url?.deletingLastPathComponent() ?? home) { arguments += ["--select", Lint.defaultRules, "--ignore", Lint.layoutRules] }
+        // Started from the home folder, like the server, for the same reason.
+        guard let result = await Shell.capture(Command(uv, arguments + ["-"], in: home), input: text), result.status == 0 else { return nil }
+        return Lint.problems(from: result.output, text: text)
     }
 
     /// Everything the language server knows about a file, or nil if there is no server.
@@ -756,8 +780,6 @@ final class AppModel {
         if let colors = await colors {
             document.editor.setSemantics(LSP.semanticTokens(colors, legend: server.tokenLegend, lines), unused: result.unused, version: version)
         }
-        // Installed packages are for reading; their problems are not the user's.
-        if let path = document.url?.path, path.contains("/site-packages/") || path.contains("/.cache/") { return [] }
         return result.problems
     }
 

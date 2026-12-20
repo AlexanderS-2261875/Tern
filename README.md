@@ -33,7 +33,10 @@ Completion, checks and navigation come from [ty](https://docs.astral.sh/ty/), st
 per project and environment. Formatting uses Ruff the same way. uv downloads both the first time they are needed.
 If ty cannot start, Tern falls back to checking syntax and imports with an installed Python.
 
-Neither runs the code in the opened folder; pressing Run does.
+Ruff also lints as you type: unused names, undefined names, risky defaults and the like. A project with its own Ruff
+settings gets exactly those; otherwise Tern uses `E4,E7,E9,F,B,PLE`. Each problem is underlined and written after its line.
+
+None of these run the code in the opened folder; pressing Run does.
 
 | Action | Keys |
 | --- | --- |

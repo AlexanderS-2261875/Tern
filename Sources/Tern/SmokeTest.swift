@@ -99,6 +99,14 @@ enum SmokeTest {
             press(36, "\r")
             await pause(200)
             check("import is added", view.string.contains("from pathlib import PurePath") && view.string.hasSuffix("\nPurePath"), view.string)
+            view.undoManager?.undo()
+            await pause(200)
+            check("undo takes back the completion and its import", !view.string.contains("pathlib") && view.string.hasSuffix("\nPurePa"), view.string)
+            check("undo leaves the caret, not a selection", view.selectedRange() == NSRange(location: view.string.utf16.count, length: 0), view.selectedRange())
+            view.undoManager?.redo()
+            await pause(200)
+            check("redo brings both back", view.string.contains("from pathlib import PurePath") && view.string.hasSuffix("\nPurePath"), view.string)
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
         }
         await type("\nx: int = \"no\"\nprint(f\"{gre")
         check("completes inside f-strings", labels().first == "greet", labels().prefix(5))
@@ -106,6 +114,30 @@ enum SmokeTest {
         await type("et(text)}\")")
         await pause(1200)
         check("type errors are reported", document.problems.contains { $0.severity == .warning && $0.message.contains("int") }, document.problems)
+        await type("\ndef broken(a)\n")
+        press(53, "\u{1B}")
+        await pause(1500)
+        let text = view.string as NSString
+        let colon = document.problems.first { $0.message.contains("':'") }
+        check("a missing colon is an error", colon?.severity == .error, document.problems)
+        check("its underline is on text", colon.map { text.substring(with: $0.range) == ")" } == true, colon.map { text.substring(with: $0.range) } ?? "")
+        await shot("b2-problems", shots)
+        let (caret, before) = (view.selectedRange(), view.string)
+        func replace(_ range: NSRange, _ text: String) { view.insertText(text, replacementRange: range) }
+        replace(NSRange(location: 0, length: 0), "\n")
+        let moved = document.problems.first { $0.message.contains("':'") }
+        check("underlines move with their text", moved?.range.location == (colon?.range.location ?? 0) + 1, document.problems)
+        replace(NSRange(location: 0, length: 1), "")
+        let header = (view.string as NSString).range(of: "def broken(a)")
+        if header.location != NSNotFound {
+            replace(NSRange(location: NSMaxRange(header), length: 0), " ")
+            check("the line being typed drops its underline", !document.problems.contains { $0.message.contains("':'") }, document.problems)
+            replace(NSRange(location: NSMaxRange(header), length: 1), "")
+        }
+        check("the text is as before", view.string == before, view.string)
+        view.setSelectedRange(caret)
+        await pause(900)
+        view.undoManager?.undo()
         await type(" # gre")
         check("stays quiet in comments", !editor.assist.isCompleting)
 
@@ -115,6 +147,16 @@ enum SmokeTest {
         await editor.assist.showHover(at: call + 2)
         check("hover explains", !editor.assist.panels.isEmpty)
         await shot("c-hover", shots)
+        if let popup = editor.assist.panels.last {
+            editor.assist.pointer = { NSPoint(x: popup.frame.midX, y: popup.frame.midY) }
+            view.onHover(nil)
+            await pause(900)
+            check("hover stays under the pointer", popup.isVisible)
+            editor.assist.pointer = { NSPoint(x: popup.frame.maxX + 200, y: popup.frame.minY - 200) }
+            await pause(900)
+            check("hover closes once the pointer leaves", !popup.isVisible)
+            editor.assist.pointer = { NSEvent.mouseLocation }
+        }
         editor.assist.dismiss()
 
         // Command and right click, as a real event at the function's place on screen.
@@ -161,6 +203,13 @@ enum SmokeTest {
         model.format()
         for _ in 0..<40 where !model.active!.editor.text.contains("\"a\": 1") { await pause(100) }
         check("formats with ruff", model.active!.editor.text == "x = {\"a\": 1}\n", model.active!.editor.text)
+
+        model.newDocument()
+        model.active!.editor.textView.insertText("import os\n\n\ndef add(item, items=[]):\n    total = 1\n    return itme\n", replacementRange: NSRange(location: 0, length: 0))
+        await pause(2000)
+        let found = model.active!.problems.map(\.message)
+        check("ruff and ty report together", found.contains { $0.contains("imported but unused") } && found.contains { $0.contains("mutable") || $0.contains("data structures") } && found.filter { $0.contains("itme") }.count == 1, found)
+        await shot("b3-lint", shots)
 
         let script = write("script.py", "# /// script\n# dependencies = [\"six\"]\n# ///\nimport six\n\nsix.\n")
         model.open(script)
@@ -597,7 +646,7 @@ enum SmokeTest {
         await pause(500)
         print("     big file: keystroke \(clock.measure { bigView.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0)) })")
         await pause(5000)
-        check("big file reports the error", model.active!.problems.count == 1, model.active!.problems.count)
+        check("big file reports the error", model.active!.problems.count == 1, "\(model.active!.problems.count), completion list open: \(model.active!.editor.assist.isCompleting)")
         await shot("7-big", shots)
         try? FileManager.default.removeItem(at: big)
     }
