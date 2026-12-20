@@ -124,7 +124,7 @@ private struct EditorCommands: Commands {
             ForEach(PDFViewer.Tool.allCases) { tool in
                 if let key = tool.key {
                     Button(tool.title) { model.active?.pdf?.toggle(tool) }
-                        .keyboardShortcut(KeyEquivalent(key), modifiers: [.command, .shift])
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: tool.isMarkup ? [.command, .control] : [.command, .shift])
                         .disabled(model.active?.pdf.map(\.isProtected) ?? true)
                 }
             }

@@ -44,7 +44,7 @@ final class PDFViewer {
             }
         }
 
-        /// Pressed with ⇧⌘ while a PDF is in front.
+        /// Pressed with `modifiers` while a PDF is in front.
         var key: Character? {
             switch self {
             case .select: nil
@@ -62,7 +62,10 @@ final class PDFViewer {
             }
         }
 
-        var help: String { key.map { "\(title) (⇧⌘\($0.uppercased()))" } ?? "\(title) (Esc)" }
+        /// Marking text takes Control, as in Preview; the other tools take Shift.
+        var modifiers: NSEvent.ModifierFlags { isMarkup ? [.command, .control] : [.command, .shift] }
+
+        var help: String { key.map { "\(title) (\(isMarkup ? "⌃⌘" : "⇧⌘")\($0.uppercased()))" } ?? "\(title) (Esc)" }
 
         var isMarkup: Bool { self == .highlight || self == .underline || self == .strikethrough }
     }
@@ -381,7 +384,7 @@ final class PDFPane: NSView {
             viewer.undo()
         } else if key == "z", modifiers == [.command, .shift] {
             viewer.redo()
-        } else if modifiers == [.command, .shift], let tool = PDFViewer.Tool.allCases.first(where: { $0.key.map(String.init) == key }) {
+        } else if let tool = PDFViewer.Tool.allCases.first(where: { $0.modifiers == modifiers && $0.key.map(String.init) == key }) {
             viewer.toggle(tool)
         } else {
             return super.performKeyEquivalent(with: event)

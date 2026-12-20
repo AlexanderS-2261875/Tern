@@ -85,7 +85,7 @@ A PDF opens as pages with the tools above them, much like Preview.
 - Draw by hand, add rectangles, ovals, lines, arrows, text boxes and notes, in several colors and line widths
 - With the arrow tool, click a mark to select it, drag to move it, press Delete to remove it; the eraser removes on touch
 - Fill in forms, search with ⌘F, jump between pages with the thumbnails
-- With a PDF in front: ⇧⌘H highlight, ⇧⌘U underline, ⇧⌘X strike through, ⇧⌘D draw, ⇧⌘K rectangle, ⇧⌘I oval,
+- With a PDF in front: ⌃⌘H highlight, ⌃⌘U underline, ⌃⌘X strike through, ⇧⌘D draw, ⇧⌘K rectangle, ⇧⌘I oval,
   ⇧⌘L line, ⇧⌘A arrow, ⇧⌘T text box, ⇧⌘N note, ⇧⌘E eraser. The same keys again, or Esc, put the tool down
 - ⌘Z and ⇧⌘Z undo and redo, ⌘S saves the marks into the PDF, where other PDF readers see them too
 
