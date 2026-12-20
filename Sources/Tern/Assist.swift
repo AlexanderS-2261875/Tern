@@ -45,6 +45,14 @@ final class Assist {
         hideHover()
     }
 
+    /// Waiting work may outlast its tab, so it keeps the editor and document alive until it ends.
+    private func task(_ work: @escaping () async -> Void) -> Task<Void, Never> {
+        Task { [editor, document] in
+            await work()
+            withExtendedLifetime((editor, document)) {}
+        }
+    }
+
     // MARK: Events
 
     private var completesWhileTyping: Bool {
@@ -120,7 +128,7 @@ final class Assist {
         start = range.location
         completion?.cancel()
         let version = editor.version
-        completion = Task {
+        completion = task { [self] in
             let found = await fetch()
             guard !Task.isCancelled, version == editor.version, view.window?.firstResponder === view else { return }
             candidates = found
@@ -193,7 +201,7 @@ final class Assist {
     func showHint() {
         hint?.cancel()
         guard let server = document.server, server.state == .ready else { return }
-        hint = Task {
+        hint = task { [self] in
             // Let the keystroke that caused this finish first.
             await Task.yield()
             guard !Task.isCancelled else { return }
@@ -225,7 +233,7 @@ final class Assist {
         if hoverPanel.isVisible { return closeHoverWhenLeft() }
         hideHover()
         guard let offset else { return }
-        hover = Task {
+        hover = task { [self] in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, !isCompleting else { return }
             await showHover(at: offset)
@@ -234,7 +242,7 @@ final class Assist {
 
     private func closeHoverWhenLeft() {
         guard leaving == nil else { return }
-        leaving = Task {
+        leaving = task { [self] in
             repeat {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
