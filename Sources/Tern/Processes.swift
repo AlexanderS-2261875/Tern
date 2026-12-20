@@ -18,11 +18,15 @@ nonisolated enum Shell {
                 process.standardOutput = output
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = stdin
+                // Waiting with waitUntilExit would run this thread's run loop, and anything another framework left
+                // on it, such as PDFKit's notice of a changed mark, would then run here instead of on the main thread.
+                let finished = DispatchSemaphore(value: 0)
+                process.terminationHandler = { _ in finished.signal() }
                 do { try process.run() } catch { return continuation.resume(returning: nil) }
                 try? stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
                 try? stdin.fileHandleForWriting.close()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
+                finished.wait()
                 continuation.resume(returning: (process.terminationStatus, data))
             }
         }

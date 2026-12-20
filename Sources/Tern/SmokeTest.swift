@@ -343,6 +343,10 @@ enum SmokeTest {
     private static func runWindows(_ model: AppModel, demo: URL, shots: URL) async {
         guard let workspace = model.workspace else { return check("has a workspace", false) }
         Preferences.shared.pdfDark = false
+        let echoed = await Shell.capture(Command(URL(filePath: "/bin/cat"), [], in: URL(filePath: "/")), input: "hello")
+        check("commands still run and report", echoed?.status == 0 && echoed.map { String(decoding: $0.output, as: UTF8.self) } == "hello", echoed?.status ?? -1)
+        let failed = await Shell.capture(Command(URL(filePath: "/usr/bin/false"), [], in: URL(filePath: "/")))
+        check("a failing command reports its status", failed?.status == 1, failed?.status ?? -1)
         let folder = demo.appending(path: "windows")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = ["first.py", "second.md", "third.txt"].map { folder.appending(path: $0).standardizedFileURL }
