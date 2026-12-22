@@ -4,6 +4,15 @@
 
 A small native macOS code editor for Python, web and RDF work. Swift, AppKit and SwiftUI, with no dependencies.
 
+<p align="center"><img src="docs/editor.png" width="820" alt="A Python file open in Tern, with the project's files beside it"></p>
+
+- **[Python](#python-and-uv)** with completion, checks and the right uv environment for each file
+- **[Notebooks](#notebooks)** that run in the same window, no browser needed
+- **[Graphs](#graphs)** from formulas with Python ranges, typeset as you type
+- **[PDFs](#pdf)** with highlighting, drawing and forms, and **[pictures](#pictures)** down to the pixel
+- **[Windows](#windows)**: drag a tab out to give it a window of its own
+- **[Projects](#projects)**, a [terminal](#terminal), [Markdown](#markdown) pages and [plugins](#plugins) for Docker, Supabase, Vercel and Tailscale
+
 ## Install
 
 Download `Tern.zip` from the [latest release](../../releases/latest), unzip it and drag `Tern.app` to Applications.
@@ -92,6 +101,8 @@ A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP
 A `.ipynb` file opens as cells: Markdown as a page, code in the editor's colors, and the saved output under it,
 tables and plots included.
 
+<p align="center"><img src="docs/notebook.png" width="820" alt="A notebook with a Markdown cell, two code cells and a table as output"></p>
+
 - Double-click a Markdown cell to edit it. ⇧↩ runs a cell and moves on, ⌘↩ runs it and stays, ⌘R runs them all, ⌘. stops
 - Add, move, delete and convert cells with the buttons above the notebook and on each cell; ⇧⌘B adds a code cell below
 - Cells run on a Jupyter kernel in the same environment a Python file there would use. uv adds `ipykernel` on top,
@@ -105,6 +116,8 @@ cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`
 
 ⌥⌘G opens a grapher. Type a formula per line; each one shows typeset as you type, and as a curve beside it. It saves as a
 `.graph` file, which is plain text.
+
+<p align="center"><img src="docs/graph.png" width="820" alt="Typeset formulas with a slider, and their curves, points and areas beside them"></p>
 
 | Type | And get |
 | --- | --- |
@@ -120,6 +133,8 @@ cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`
 | `x if x > 0 else -x` | pieces |
 | `diff(sin(x), x)`, `integral(t**2, t, 0, x)`, `sum(1/n for n in range(1, 10))` | derivatives, integrals and sums |
 | `2**10 / 3` | the answer |
+
+<p align="center"><img src="docs/graph-completion.png" width="820" alt="Typing “gau” offers the normal distribution, with its formula typeset"></p>
 
 - Completion offers functions and ready-made formulas by name or meaning: “gau” finds the normal distribution, “fourier” the
   square wave. The list shows each formula typeset, and accepting one adds sliders for its parameters. It starts at two letters; ⌃Space asks for it after one
@@ -165,6 +180,7 @@ are checked as XML and JSON.
 - `Sources/Tern`: the app. `AppModel` holds the state, `EditorController` runs one text view, `Assist` shows
   completion and hints, `LanguageServer` talks to ty.
 - `Sources/Tern/SmokeTest.swift`: debug builds only; drives the real app and saves screenshots.
+  `TERN_ONLY=readme` takes the ones in `docs`.
 
 To add a language, add a case to `Language` and a grammar to `Highlighter.swift`.
 

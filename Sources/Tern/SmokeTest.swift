@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=notebook, graph, completion, moves, windows or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, graph, completion, moves, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -14,6 +14,8 @@ enum SmokeTest {
         Task {
             if variables["TERN_ONLY"] == "notebook" {
                 await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "readme" {
+                await runReadme(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "moves" {
                 await runMoves(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "completion" {
@@ -281,6 +283,132 @@ enum SmokeTest {
     }
 
     /// Types formulas into a graph the way a person would.
+    /// The pictures in the README, twice as sharp as the screen. The demo folder needs `notes` and `website` in it.
+    private static func runReadme(_ model: AppModel, demo: URL, shots: URL) async {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await pause(1000)
+        let notes = demo.appending(path: "notes")
+        func file(_ name: String, _ text: String) -> URL {
+            let url = notes.appending(path: name).standardizedFileURL
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        func picture(_ name: String) async {
+            await pause(900)
+            guard let view = model.window?.contentView?.superview,
+                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8,
+                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return check(name, false) }
+            bitmap.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            // Pages of a notebook are web views, which draw elsewhere.
+            func pages(_ view: NSView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(pages) }
+            for page in pages(view) {
+                let shown = page.visibleRect.intersection(page.bounds)
+                guard !shown.isEmpty else { continue }
+                let configuration = WKSnapshotConfiguration()
+                configuration.rect = shown
+                configuration.snapshotWidth = NSNumber(value: Double(shown.width) * 2)
+                guard let image = try? await page.takeSnapshot(configuration: configuration) else { continue }
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                image.draw(in: page.convert(shown, to: nil))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let saved: ()? = try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "\(name).png"))
+            check("picture \(name)", saved != nil)
+        }
+        _ = file("walk.py", """
+        import random
+        from statistics import mean
+
+
+        def walk(steps: int) -> list[int]:
+            \"""Where a coin-tossing walker stands after each step.\"""
+            place, path = 0, []
+            for _ in range(steps):
+                place += random.choice([-1, 1])
+                path.append(place)
+            return path
+
+
+        ends = [abs(walk(100)[-1]) for _ in range(1000)]
+        print(f"On average {mean(ends):.1f} steps from home")
+
+        """)
+        model.open(demo.appending(path: "website"))
+        model.open(notes)
+        for project in model.projects where !["notes", "website"].contains(project.name) { model.close(project) }
+
+        // Wide enough for the names of the files.
+        func split(_ view: NSView?) -> NSSplitView? { view.flatMap { ($0 as? NSSplitView) ?? $0.subviews.lazy.compactMap(split).first } }
+        split(model.window?.contentView)?.setPosition(200, ofDividerAt: 0)
+        await pause(300)
+
+        // Graphs.
+        let waves = file("waves.graph", """
+        y = a*sin(x) for a in range(1, 4)
+        y = 6*exp(-x**2/8)
+        y = x**2/4 - 6 for x in range(-6, 7)
+        (x + 6)**2 + (y - 6)**2 <= 4
+        f(x) = sqrt(x) if x > 0 else -x/2
+        integral(exp(-t**2), t, 0, x) + sum(1/n**2 for n in range(1, 10))
+        k = 2.5
+        y = k*cos(x/2) - 7
+        """)
+        model.open(waves)
+        await pause(900)
+        guard let graph = model.active?.graph else { return check("a graph opens", false) }
+        check("every formula can be read", graph.lines.allSatisfy { graph.results[$0.id]?.error == nil }, graph.results.values.compactMap(\.error?.message))
+        graph.focused = nil
+        await picture("graph")
+
+        model.newGraph()
+        await pause(800)
+        for letter in "y = gau" {
+            (model.window?.firstResponder as? NSTextView)?.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        await pause(400)
+        check("completion shows", model.active?.graph?.suggestions.first?.name == "normal")
+        await picture("graph-completion")
+        model.discardAll()
+
+        // A notebook, with only what Python brings itself.
+        func cell(_ kind: String, _ id: String, _ source: String) -> [String: Any] {
+            var cell: [String: Any] = ["cell_type": kind, "id": id, "metadata": [String: String](), "source": source]
+            if kind == "code" { (cell["outputs"], cell["execution_count"]) = ([String](), NSNull()) }
+            return cell
+        }
+        let content: [String: Any] = ["metadata": [String: String](), "nbformat": 4, "nbformat_minor": 5, "cells": [
+            cell("markdown", "a", "# Random walks\n\nToss a coin, step **left** or **right**. How far from home after 100 steps?"),
+            cell("code", "b", "import random\nfrom itertools import accumulate\n\nrandom.seed(4)\nwalks = [list(accumulate(random.choices([-1, 1], k=100))) for _ in range(5)]\nprint('Ends:', [walk[-1] for walk in walks])"),
+            cell("code", "c", """
+            from IPython.display import HTML
+
+            rows = ''.join(f'<tr><td>{n}</td><td>{min(w)}</td><td>{max(w)}</td><td>{w[-1]}</td></tr>' for n, w in enumerate(walks))
+            HTML(f'<table><tr><th>walk</th><th>min</th><th>max</th><th>end</th></tr>{rows}</table>')
+            """)]]
+        let notebookFile = notes.appending(path: "walks.ipynb").standardizedFileURL
+        try? JSONSerialization.data(withJSONObject: content).write(to: notebookFile)
+        model.open(notebookFile)
+        await pause(2000)
+        guard let document = model.active, let notebook = document.notebook else { return check("a notebook opens", false) }
+        model.run()
+        await pause(500)
+        for _ in 0..<300 where notebook.isBusy { await pause(100) }
+        check("the notebook ran", notebook.cells.last?.outputs.first?["data"]["text/html"].text.contains("<table") == true, notebook.kernel)
+        _ = model.save(document)
+        notebook.selected = notebook.cells[0].id
+        await pause(1000)
+        await picture("notebook")
+        model.discardAll()
+
+        // The editor. Without a run: its output would show the path of the demo folder.
+        model.open(notes.appending(path: "walk.py"))
+        await pause(3000)
+        await picture("editor")
+        model.workspace?.all.forEach { $0.discardAll() }
+    }
+
     private static func runGraph(_ model: AppModel, demo: URL, shots: URL) async {
         NSApp.appearance = NSAppearance(named: .aqua)
         await pause(1000)
