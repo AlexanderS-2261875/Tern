@@ -50,6 +50,29 @@ struct GraphTests {
         #expect(results("a = [1, 2]", "b = range(3)", "y = a*x + b")[2].plots.count == 6)
     }
 
+    /// The chance that locality-sensitive hashing finds a pair, as written in a lecture.
+    @Test func drawsOverAnyList() {
+        let found = results("1-(1-s^r)^b", "", "s = range(0.1, 1, 0.1)", "r = 5", "b = 20")
+        #expect(found.allSatisfy { $0.error == nil })
+        let dots = found[0].plots.first?.drawing(in: GraphArea(x: 0...1, y: 0...1, size: area.size)).dots ?? []
+        #expect(dots.count == 9)
+        #expect(dots.allSatisfy { abs($0.y - (1 - pow(1 - pow($0.x, 5), 20))) < 1e-12 })
+        #expect(found[3].plots.isEmpty)
+        #expect(results("y = s**2", "s = range(4)")[0].plots[0].drawing(in: area).dots.map(\.y) == [0, 1, 4, 9])
+        #expect(results("s**2 for s in range(4)")[0].plots[0].drawing(in: area).dots.count == 4)
+        #expect(results("y = s*r", "s = range(9)", "r = [1, 2]")[0].plots.count == 2)
+        #expect(results("s**k", "k = 2", "s = 3")[0].value == "9")
+    }
+
+    @Test func rIsANumberOnlyWhenUsed() {
+        #expect(results("r = 2")[0].plots.count == 1)
+        #expect(results("r = cos(theta)", "x*r")[0].plots.count == 1)
+        #expect(results("y = x*r")[0].error?.missing == ["r"])
+        #expect(results("x**2 + y**2 = r**2", "r = 3")[0].plots.count == 1)
+        #expect(results("y = x*t", "t = 2")[0].error == nil)
+        #expect(results("(cos(t), t)", "t = 2")[0].plots[0].drawing(in: area).dots.count == 1)
+    }
+
     @Test func linesUseEachOther() {
         let found = results("f(x) = a*x**2", "a = 3", "f(2) + 1", "g(t) = f(t) + 1", "g(1)")
         #expect(found[2].value == "13")

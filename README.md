@@ -113,6 +113,7 @@ cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`
 | `x = linspace(0, 10, 50)` | the same x values for every curve in the graph |
 | `a = 2` | a slider; its own range is written beside it |
 | `y = a*x for a in range(1, 6)`, or a line `a = range(1, 6)` | a curve for each value |
+| `1 - (1 - s**r)**b` with `s = range(0, 1, 0.1)` | a curve along s; any list can take the place of x |
 | `f(x) = x**2 + 1` | a function the other lines can use |
 | `x**2 + y**2 = 9`, `y < x and y > 0` | equations and areas |
 | `(cos(t), sin(t))`, `r = 2*cos(3*theta)`, `(1, 2)`, `[(0, 0), (1, 3)]` | parametric and polar curves, points |

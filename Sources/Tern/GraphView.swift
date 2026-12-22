@@ -556,7 +556,7 @@ struct GraphCanvas: NSViewRepresentable {
 
         override func menu(for event: NSEvent) -> NSMenu? {
             let menu = NSMenu()
-            for (title, action) in [("Copy Picture", #selector(copyPicture)), ("Fit Height", #selector(fit)), ("Back to the Middle", #selector(middle))] {
+            for (title, action) in [("Copy Picture", #selector(copyPicture)), ("Fit", #selector(fit)), ("Back to the Middle", #selector(middle))] {
                 menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
             }
             return menu
@@ -711,7 +711,7 @@ struct GraphBar: View {
             AxisField(viewer: viewer, isX: false, range: viewer.y)
             Spacer()
             Group {
-                Button("Fit Height") { viewer.fit() }.help("Choose the height so that every curve fits")
+                Button("Fit") { viewer.fit() }.help("Show all of every curve")
                 Button("Reset View") { viewer.reset() }.help("Back to the middle, with both axes alike (⌘0)")
             }
             .buttonStyle(PressStyle())

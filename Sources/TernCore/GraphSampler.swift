@@ -25,13 +25,15 @@ public struct GraphDrawing: Equatable, Sendable {
     public var isDashed = false
     /// A thin line only leads the eye from one dot to the next.
     public var isThin = false
+    /// Drawn from a list of values, so all of it is known, also what is out of sight.
+    public var isListed = false
 }
 
 extension GraphPlot {
     /// Works out what to draw in an area. Stops early, with what it has, when the task is cancelled.
     public func drawing(in area: GraphArea) -> GraphDrawing {
         switch shape {
-        case .points(let points): return GraphDrawing(dots: points.filter { $0.x.isFinite && $0.y.isFinite })
+        case .points(let points): return GraphDrawing(dots: points.filter { $0.x.isFinite && $0.y.isFinite }, isListed: true)
 
         case .curve(let program, let domain, let isSideways):
             let f = program.evaluator()
@@ -76,7 +78,7 @@ extension GraphPlot {
             gap = gaps[gaps.count / 2]
         }
         let isDense = gap < 7
-        return GraphDrawing(lines: lines.filter { $0.count > 1 }, dots: isDense ? lines.filter { $0.count == 1 }.flatMap { $0 } : shown, isThin: !isDense)
+        return GraphDrawing(lines: lines.filter { $0.count > 1 }, dots: isDense ? lines.filter { $0.count == 1 }.flatMap { $0 } : shown, isThin: !isDense, isListed: true)
     }
 
     private func path(_ domain: Domain, in area: GraphArea, _ at: (Double) -> CGPoint) -> GraphDrawing {

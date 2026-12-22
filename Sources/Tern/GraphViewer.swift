@@ -43,8 +43,8 @@ final class GraphViewer {
 
     init(text: String = "") {
         let file = GraphFile(text)
-        lines = file.lines
-        saved = file.lines
+        let found = Self.withSliders(file.lines)
+        (lines, saved) = (found, found)
         x = file.x ?? Self.usual
         y = file.y ?? Self.usual
         isSquare = file.y == nil
@@ -67,8 +67,9 @@ final class GraphViewer {
     /// Another program rewrote the file, or a draft comes back.
     func load(_ text: String, isSaved: Bool = true) {
         let file = GraphFile(text)
-        guard content(file.lines) != content(lines) else { return }
-        lines = file.lines.isEmpty ? [GraphLine("", color: 0)] : file.lines
+        let found = Self.withSliders(file.lines)
+        guard content(found) != content(lines) else { return }
+        lines = found.isEmpty ? [GraphLine("", color: 0)] : found
         if isSaved { saved = lines }
         (focused, suggestions) = (nil, [])
         undo.removeAllActions()
@@ -92,11 +93,25 @@ final class GraphViewer {
     func setText(_ text: String, of id: UUID) {
         guard let index = index(id), lines[index].text != text else { return }
         lines[index].text = text
-        if lines[index].number == nil { lines[index].slider = nil } else if lines[index].slider == nil { lines[index].slider = usualSlider(lines[index].number!.value) }
+        if lines[index].number == nil { lines[index].slider = nil } else if lines[index].slider == nil { lines[index].slider = Self.usualSlider(lines[index].number!.value) }
+        // A number typed past the end takes the slider along.
+        if let value = lines[index].number?.value, let slider = lines[index].slider, value < slider.low || value > slider.high {
+            let wide = Self.usualSlider(value)
+            lines[index].slider = .init(low: min(slider.low, value < 0 ? wide.low : slider.low), high: max(slider.high, value > 0 ? wide.high : slider.high), step: slider.step)
+        }
         changed()
     }
 
-    private func usualSlider(_ value: Double) -> GraphLine.Slider {
+    /// A number written by hand in the file slides like one typed here.
+    private static func withSliders(_ lines: [GraphLine]) -> [GraphLine] {
+        lines.map { line in
+            var line = line
+            if let number = line.number, line.slider == nil { line.slider = Self.usualSlider(number.value) }
+            return line
+        }
+    }
+
+    private static func usualSlider(_ value: Double) -> GraphLine.Slider {
         let reach = abs(value) <= 10 ? 10 : pow(10, log10(abs(value)).rounded(.up))
         return .init(low: -reach, high: reach)
     }
@@ -128,7 +143,7 @@ final class GraphViewer {
     func insert(after id: UUID? = nil, text: String = "") -> UUID {
         let place = index(id).map { $0 + 1 } ?? lines.count
         // The color used least, so neighbours differ.
-        let used = Dictionary(grouping: lines.filter { $0.number == nil && !$0.isNote && !$0.text.isEmpty }, by: \.color).mapValues(\.count)
+        let used = Dictionary(grouping: lines.filter { ($0.number == nil || $0.number?.name == "r") && !$0.isNote && !$0.text.isEmpty }, by: \.color).mapValues(\.count)
         let color = (0..<GraphFile.colors).min { (used[$0] ?? 0, $0) < (used[$1] ?? 0, $1) } ?? 0
         let line = GraphLine(text, color: color)
         edit("Add Formula") { lines.insert(line, at: place) }
@@ -185,7 +200,7 @@ final class GraphViewer {
             let known = parameters.first { $0.name == name }
             let isWhole = ["n", "N", "k"].contains(name) && known.map { $0.range.lowerBound == $0.range.lowerBound.rounded() } == true
             added.append(GraphLine("\(name) = \(GraphNumber.text(known?.value ?? 1))", color: (lines.count + added.count) % GraphFile.colors,
-                                   slider: known.map { .init(low: $0.range.lowerBound, high: $0.range.upperBound, step: isWhole ? 1 : nil) } ?? usualSlider(1)))
+                                   slider: known.map { .init(low: $0.range.lowerBound, high: $0.range.upperBound, step: isWhole ? 1 : nil) } ?? Self.usualSlider(1)))
         }
         guard !added.isEmpty else { return }
         edit("Add Sliders") { lines.insert(contentsOf: added, at: place) }
@@ -309,8 +324,13 @@ final class GraphViewer {
         draw()
     }
 
-    /// Chooses the height so that everything drawn fits, over the same x.
+    /// Chooses the height so that everything drawn fits, over the same x. A graph of nothing but listed values has a width of its own.
     func fit() {
+        var x = x
+        if !drawings.isEmpty, drawings.allSatisfy(\.drawing.isListed) {
+            let across = drawings.flatMap { $0.drawing.lines.flatMap { $0 } + $0.drawing.dots }.map(\.x)
+            if let low = across.min(), let high = across.max(), low < high { x = low - (high - low) * 0.12...high + (high - low) * 0.12 }
+        }
         var heights = drawings.flatMap { $0.drawing.lines.flatMap { $0 } + $0.drawing.dots }.filter { x.contains($0.x) }.map(\.y).sorted()
         guard heights.count > 1 else { return }
         // The climb towards a pole would flatten all the rest.

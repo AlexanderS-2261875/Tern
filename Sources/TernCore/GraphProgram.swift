@@ -65,6 +65,8 @@ struct GraphCompiler {
     let definitions: GraphDefinitions
     /// Which element of each list-valued name this program is for.
     var picks: [String: Double] = [:]
+    /// The list that runs along the horizontal axis: its name reads the first slot, wherever it is used.
+    var axis: String?
     /// Lists met without a pick: the formula is drawn once for each of their values.
     private(set) var lists: [String: [Double]] = [:]
     private var bound: [String: Int] = [:]
@@ -192,6 +194,10 @@ struct GraphCompiler {
             throw GraphError("\(name) has no value yet", missing: [name])
         }
         if definitions.isList(definition) {
+            if name == axis {
+                readsSlot = true
+                return { $0[0] }
+            }
             if let pick = picks[name] { return { _ in pick } }
             let list = try inside(name, [:]) { try $0.constantListInside(definition) }
             guard let first = list.first else { throw GraphError("\(name) is an empty list") }

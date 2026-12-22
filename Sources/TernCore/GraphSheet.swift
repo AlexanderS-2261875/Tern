@@ -23,7 +23,7 @@ public struct GraphLine: Identifiable, Equatable, Sendable {
     /// The name and number of a line such as `a = 2`, which gets a slider.
     public var number: (name: String, value: Double)? {
         guard let match = text.wholeMatch(of: /\s*([A-Za-z_]\w*)\s*=\s*(-?\s*[\d.]+(?:[eE][+\-]?\d+)?)\s*/),
-              let value = Double(match.output.2.replacing(" ", with: "")), !GraphDefinitions.coordinates.contains(String(match.output.1)) else { return nil }
+              let value = Double(match.output.2.replacing(" ", with: "")), !["x", "y"].contains(match.output.1) else { return nil }
         return (String(match.output.1), value)
     }
 }
@@ -77,7 +77,7 @@ public struct GraphFile: Equatable, Sendable {
         for line in lines where !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
             var extra: [String] = []
             if !line.isOn { extra.append("off") }
-            if line.color != index % Self.colors, line.number == nil, !line.isNote { extra.append("color \(line.color)") }
+            if line.color != index % Self.colors, line.number.map({ $0.name == "r" }) ?? true, !line.isNote { extra.append("color \(line.color)") }
             if let slider = line.slider { extra.append("range(\(number(slider.low)), \(number(slider.high))\(slider.step.map { ", " + number($0) } ?? ""))") }
             result += line.text + (extra.isEmpty ? "" : "  #: " + extra.joined(separator: ", ")) + "\n"
             index += 1
@@ -133,14 +133,24 @@ public enum GraphSheet {
             let name = String(match.output.1)
             return GraphDefinitions.coordinates.contains(name) || GraphLibrary.constants[name] != nil ? nil : name
         })
+        var read: [(GraphLine, GraphStatement)] = []
         for line in lines where !line.isNote {
             do {
                 guard let statement = try GraphStatement(line.text, functions: functions) else { continue }
-                statements.append((line, statement))
+                read.append((line, statement))
                 results[line.id] = GraphResult()
-                try define(statement, functions, &definitions)
             } catch {
                 results[line.id, default: GraphResult()].error = error as? GraphError ?? GraphError("This cannot be read")
+            }
+        }
+        // r = 5 is a circle, unless another line uses r as a number.
+        let usesR = read.contains { uses("r", $0.1) }
+        for (line, statement) in read {
+            statements.append((line, statement))
+            do {
+                try define(statement, functions, usesR: usesR, &definitions)
+            } catch {
+                results[line.id]?.error = error as? GraphError ?? GraphError("This cannot be read")
             }
         }
         for (line, statement) in statements {
@@ -162,12 +172,26 @@ public enum GraphSheet {
         return definitions.isList(e)
     }
 
-    private static func define(_ statement: GraphStatement, _ functions: Set<String>, _ definitions: inout GraphDefinitions) throws {
+    private static func uses(_ name: String, _ statement: GraphStatement) -> Bool {
+        if statement.left == .name(name) || statement.clauses.contains(where: { $0.name == name }) { return false }
+        // The r of f(r) = … is the function's own.
+        if case .call(_, let arguments)? = statement.left, arguments.contains(.name(name)) { return false }
+        return ([statement.left, statement.right].compactMap { $0 } + statement.clauses.map(\.values)).contains { $0.freeNames.contains(name) }
+    }
+
+    private static func define(_ statement: GraphStatement, _ functions: Set<String>, usesR: Bool, _ definitions: inout GraphDefinitions) throws {
         switch statement.left {
         case .name(let name):
             if GraphLibrary.constants[name] != nil { throw GraphError("\(name) already has a value") }
             if GraphDefinitions.coordinates.contains(name) {
-                guard name != "y", name != "r", statement.clauses.isEmpty, isDomain(statement.right, definitions) else { return }
+                guard name != "y", statement.clauses.isEmpty else { return }
+                let isDomain = isDomain(statement.right, definitions)
+                if name == "r" ? usesR : name != "x" && !isDomain, statement.right.freeNames.isDisjoint(with: GraphDefinitions.coordinates) {
+                    guard definitions.values[name] == nil else { throw GraphError("\(name) is defined twice") }
+                    definitions.values[name] = statement.right
+                    return
+                }
+                guard name != "r", isDomain else { return }
                 guard definitions.domains[name] == nil else { throw GraphError("\(name) already has a range") }
                 definitions.domains[name] = statement.right
                 return
@@ -211,7 +235,7 @@ public enum GraphSheet {
         func check(_ expressions: [GraphExpression], known: Set<String>) throws {
             var missing: [String] = []
             for e in expressions {
-                for name in definitions.missing(in: e, except: known) where !missing.contains(name) && !GraphDefinitions.coordinates.contains(name)
+                for name in definitions.missing(in: e, except: known) where !missing.contains(name) && (name == "r" || !GraphDefinitions.coordinates.contains(name))
                     && definitions.functions[name] == nil && !GraphLibrary.functionNames.contains(name) { missing.append(name) }
             }
             guard missing.isEmpty else {
@@ -256,6 +280,21 @@ public enum GraphSheet {
             }
         }
 
+        /// A formula without x runs along the list it uses, so that 1 - s**2 draws over s.
+        func overList(_ e: GraphExpression) throws -> [GraphPlot]? {
+            guard !e.freeNames.contains("x"), !clauseNames.contains("x") else { return nil }
+            if let clause = statement.clauses.last { return try curve(e, over: clause.name) }
+            try check([e], known: [])
+            var probe = GraphCompiler(definitions)
+            _ = try probe.program(e, over: [])
+            // With more than one, the longest makes the axis and the others a curve for each value.
+            guard let (name, values) = probe.lists.max(by: { ($0.value.count, $1.key) < ($1.value.count, $0.key) }) else { return nil }
+            return try along(name, usual: .values(values)) { compiler, domain, extra in
+                compiler.axis = name
+                return GraphPlot(shape: .curve(try compiler.program(e, over: [name], also: extra), domain, isSideways: false))
+            }
+        }
+
         /// Equations and inequalities, over the whole plane.
         func field(_ e: GraphExpression, _ shape: @escaping (GraphProgram) -> GraphPlot.Shape) throws -> [GraphPlot] {
             try check([e] + statement.clauses.map(\.values), known: clauseNames)
@@ -272,7 +311,7 @@ public enum GraphSheet {
         }
 
         switch statement.left {
-        case .name(let name) where !GraphDefinitions.coordinates.contains(name):
+        case .name(let name) where !GraphDefinitions.coordinates.contains(name) || (definitions.values[name] == right && statement.clauses.isEmpty):
             guard let definition = definitions.values[name] else { return ([], nil) }
             if let wrong = right.freeNames.intersection(["x", "y", "t", "theta"]).subtracting(clauseNames).sorted().first {
                 throw GraphError("To use \(wrong), write \(name)(\(wrong)) = …")
@@ -300,7 +339,7 @@ public enum GraphSheet {
             return ([], try list(right))
 
         case .name("y") where !right.freeNames.contains("y"):
-            return (try curve(right, over: "x"), nil)
+            return (try overList(right) ?? curve(right, over: "x"), nil)
 
         case .name("x") where !right.freeNames.contains("x"):
             return (try curve(right, over: "y", isSideways: true), nil)
@@ -325,7 +364,7 @@ public enum GraphSheet {
             // What it moves along: t, or whatever its `for` names.
             let variable = clauseNames.contains("t") || free.contains("t") || statement.clauses.isEmpty ? "t" : statement.clauses.last!.name
             try check(items + statement.clauses.map(\.values), known: clauseNames.union(["t"]))
-            if !free.contains(variable), statement.clauses.isEmpty { return (try points([right], definitions), nil) }
+            if !free.contains(variable) || definitions.values[variable] != nil, statement.clauses.isEmpty { return (try points([right], definitions), nil) }
             return (try along(variable, usual: turn) { compiler, domain, extra in
                 GraphPlot(shape: .path(try compiler.program(items[0], over: [variable], also: extra), try compiler.program(items[1], over: [variable], also: extra), domain))
             }, nil)
@@ -344,16 +383,16 @@ public enum GraphSheet {
             return (try field(margin) { .region($0, isStrict: isStrict) }, nil)
 
         default:
-            let free = right.freeNames
+            let free = right.freeNames.filter { definitions.values[$0] == nil }
             if free.contains("y") { throw GraphError("Write an equation, such as y = x or x**2 + y**2 = 4") }
             if free.contains("x") || clauseNames.contains("x") { return (try curve(right, over: "x"), nil) }
             if free.contains("theta") || free.contains("t") { throw GraphError(free.contains("t") ? "Write a point that moves with t: (cos(t), sin(t))" : "Write r = … for a polar curve") }
             try check([right] + statement.clauses.map(\.values), known: clauseNames)
-            if !statement.clauses.isEmpty { return ([], try list(statement.clauses.reversed().reduce(right) { .each($0, $1.name, $1.values) })) }
+            if !statement.clauses.isEmpty { return (try overList(right) ?? [], statement.clauses.count > 1 ? nil : try list(statement.clauses.reversed().reduce(right) { .each($0, $1.name, $1.values) })) }
             if definitions.isList(right) { return ([], try list(right)) }
+            if let plots = try overList(right) { return (plots, nil) }
             var compiler = GraphCompiler(definitions)
-            let value = try compiler.constant(right)
-            return ([], compiler.lists.isEmpty ? GraphNumber.text(value) : nil)
+            return ([], GraphNumber.text(try compiler.constant(right)))
         }
     }
 
