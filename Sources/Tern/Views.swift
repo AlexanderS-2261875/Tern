@@ -51,18 +51,18 @@ struct ContentView: View {
                 // The window buttons take the start of the row: alone, or with the sidebar button when the sidebar is hidden.
                 TopBar(model: model).padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
                 if let viewer = model.active?.viewer {
-                    PaneHost(pane: viewer.pane, focus: viewer.pane)
+                    PaneHost(pane: viewer.pane, focus: viewer.pane) { model.active?.viewer === viewer }
                 } else if let pdf = model.active?.pdf {
                     PDFToolbar(viewer: pdf)
                     Paint.border.frame(height: 1)
-                    PaneHost(pane: pdf.pane, focus: pdf.pane.view)
+                    PaneHost(pane: pdf.pane, focus: pdf.pane.view) { model.active?.pdf === pdf }
                 } else if let notebook = model.active?.notebook {
                     NotebookView(viewer: notebook).id(ObjectIdentifier(notebook))
                 } else if let graph = model.active?.graph {
                     GraphView(viewer: graph).id(ObjectIdentifier(graph))
                 } else if let document = model.active {
                     HStack(spacing: 0) {
-                        PaneHost(pane: document.editor.pane).frame(maxWidth: .infinity)
+                        PaneHost(pane: document.editor.pane) { model.active === document }.frame(maxWidth: .infinity)
                         if document.showsPreview, document.language == .markdown {
                             Paint.border.frame(width: 1)
                             MarkdownPreview(model: model, document: document, version: document.textVersion).frame(maxWidth: .infinity)
@@ -204,25 +204,43 @@ private struct PaneHost: NSViewRepresentable {
     /// What takes the keyboard when the pane appears.
     var focus: NSView?
 
+    /// Whether the pane still belongs in this window. A window that a tab just left is drawn once more,
+    /// and would otherwise take the pane back and close with it.
+    let isCurrent: () -> Bool
+
     /// A pane moves between windows with its tab. SwiftUI also builds hosts it never shows, so one
     /// only takes the pane from another once it is on screen itself.
     final class Host: NSView {
         var pane: NSView?
         var focus: NSView?
+        var isCurrent: () -> Bool = { false }
+
+        private static let hosts = NSHashTable<Host>.weakObjects()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            Self.hosts.add(self)
+        }
+
+        required init?(coder: NSCoder) { fatalError("Not made from a file") }
+
+        /// Has a right to its pane, and somewhere to show it.
+        private var isEntitled: Bool { window != nil && pane != nil && isCurrent() }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window != nil { adopt() }
+            Self.settle()
         }
 
         /// Sized by hand: a pane put in before the window had a size would never learn it from resizing.
         override func layout() {
             super.layout()
-            pane?.frame = bounds
+            if let pane, pane.superview === self { pane.frame = bounds }
         }
 
         func adopt() {
-            guard let pane, pane.superview !== self, window != nil || pane.window == nil else { return }
+            guard let pane, pane.superview !== self, isEntitled else { return }
             subviews.forEach { $0.removeFromSuperview() }
             pane.frame = bounds
             pane.autoresizingMask = []
@@ -230,13 +248,29 @@ private struct PaneHost: NSViewRepresentable {
             needsLayout = true
             if let focus { DispatchQueue.main.async { focus.window?.makeFirstResponder(focus) } }
         }
+
+        /// Once SwiftUI is done moving things around, no pane may be left in a host that is going away.
+        static func settle() {
+            DispatchQueue.main.async {
+                for host in hosts.allObjects where host.isEntitled {
+                    if let holder = host.pane?.superview as? Host, holder.isEntitled { continue }
+                    host.adopt()
+                }
+            }
+        }
     }
 
     func makeNSView(context: Context) -> Host { Host() }
 
     func updateNSView(_ host: Host, context: Context) {
-        (host.pane, host.focus) = (pane, focus)
+        (host.pane, host.focus, host.isCurrent) = (pane, focus, isCurrent)
         host.adopt()
+        Host.settle()
+    }
+
+    static func dismantleNSView(_ host: Host, coordinator: ()) {
+        host.isCurrent = { false }
+        Host.settle()
     }
 }
 

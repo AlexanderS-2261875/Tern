@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=notebook, graph, completion, windows or safety runs one part.
+/// TERN_ONLY=notebook, graph, completion, moves, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -14,6 +14,8 @@ enum SmokeTest {
         Task {
             if variables["TERN_ONLY"] == "notebook" {
                 await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "moves" {
+                await runMoves(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "completion" {
                 await runGraphCompletion(model, shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "graph" {
@@ -774,6 +776,98 @@ enum SmokeTest {
     }
 
     /// Drags a tab out into its own window, works in both, and puts it back.
+    /// Text files between windows, beside every other kind of tab: each time the editor must be there, and take typing.
+    private static func runMoves(_ model: AppModel, demo: URL, shots: URL) async {
+        guard let workspace = model.workspace else { return check("has a workspace", false) }
+        let folder = demo.appending(path: "moves")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func file(_ name: String, _ text: String) -> URL {
+            let url = folder.appending(path: name).standardizedFileURL
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        let code = String(repeating: "print('hello')\n", count: 80)
+        let python = file("code.py", code), graph = file("curve.graph", "y = x\n"), other = file("other.py", code)
+        let picture = file("a.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>")
+        let paper = folder.appending(path: "paper.pdf").standardizedFileURL
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        if let context = CGContext(paper as CFURL, mediaBox: &box, nil) {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+            context.closePDF()
+        }
+        await pause(1000)
+        model.open(folder)
+
+        func works(_ document: Document, in owner: AppModel?, _ what: String) {
+            let (pane, view) = (document.editor.pane, document.editor.textView)
+            let host = pane.superview
+            let isShown = pane.window != nil && pane.window === owner?.window && host?.window != nil && !pane.isHiddenOrHasHiddenAncestor
+                && pane.frame == host?.bounds && pane.frame.width > 300 && pane.frame.height > 200 && !view.visibleRect.isEmpty
+            let before = document.editor.text
+            view.window?.firstResponder?.tryToPerform(#selector(NSResponder.insertText(_:)), with: "#")
+            let isTyped = document.editor.text != before
+            check(what, isShown && isTyped, "pane \(pane.frame) in \(String(describing: host.map { Swift.type(of: $0) })) \(host?.bounds ?? .zero), window right \(pane.window != nil && pane.window === owner?.window), typed \(isTyped), focus \(String(describing: owner?.window?.firstResponder.map { Swift.type(of: $0) }))")
+        }
+
+        for (name, neighbours) in [("a graph", [graph]), ("a PDF", [paper]), ("a picture", [picture]), ("code", [other]), ("all kinds", [graph, paper, other]), ("nothing", [])] {
+            model.discardAll()
+            await pause(200)
+            model.open(python)
+            for url in neighbours { model.open(url) }
+            await pause(300)
+            guard let document = model.documents.first(where: { $0.name == "code.py" }) else { check("opens", false); continue }
+            // Dragging a tab presses on it first, which brings it to the front; a file from the tree stays behind.
+            for isInFront in [true, false] {
+                if isInFront { model.activate(document) } else if let last = model.documents.last { model.activate(last) }
+                await pause(300)
+                if isInFront { workspace.moveToNewWindow(document, at: NSPoint(x: 500, y: 700)) } else { workspace.drop(python, from: model, at: NSPoint(x: 5000, y: 5000)) }
+                await pause(700)
+                let owner = workspace.others.last
+                works(document, in: owner, "beside \(name), \(isInFront ? "in front" : "behind"): the editor shows in its new window and takes typing")
+                if let owner, let window = owner.window {
+                    window.setContentSize(NSSize(width: 820, height: 560))
+                    await pause(200)
+                    works(document, in: owner, "beside \(name): and after resizing")
+                }
+                workspace.move(document, to: model)
+                await pause(500)
+                works(document, in: model, "beside \(name): and back in the main window")
+            }
+        }
+        // The real thing: the mouse takes a tab out of the window.
+        for (name, neighbours) in [("a graph and a PDF", [graph, paper]), ("code", [other])] {
+            model.discardAll()
+            await pause(200)
+            model.open(python)
+            for url in neighbours { model.open(url) }
+            await pause(400)
+            guard let main = model.window, let document = model.documents.first else { continue }
+            let from = NSPoint(x: model.sidebarWidth + 50, y: main.frame.height - 26), to = NSPoint(x: from.x + 200, y: from.y - 300)
+            for (step, type) in ([.leftMouseDown] + Array(repeating: .leftMouseDragged, count: 8) + [.leftMouseUp] as [NSEvent.EventType]).enumerated() {
+                let t = CGFloat(min(step, 8)) / 8
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: main.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+                await pause(40)
+            }
+            await pause(900)
+            check("the mouse drags it out", workspace.others.count == 1 && document.name == "code.py", workspace.others.count)
+            works(document, in: workspace.others.last, "dragged by its tab beside \(name): shows and takes typing")
+            workspace.move(document, to: model)
+            await pause(500)
+            works(document, in: model, "and back beside \(name)")
+        }
+        // A file that was not open yet, straight out of the tree.
+        model.discardAll()
+        model.open(graph)
+        await pause(300)
+        workspace.drop(python, from: model, at: NSPoint(x: 5000, y: 5000))
+        await pause(700)
+        if let document = workspace.others.last?.active { works(document, in: workspace.others.last, "a file dragged from the tree shows and takes typing") } else { check("a file dragged from the tree opens", false) }
+        workspace.all.forEach { $0.discardAll() }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     private static func runWindows(_ model: AppModel, demo: URL, shots: URL) async {
         guard let workspace = model.workspace else { return check("has a workspace", false) }
         Preferences.shared.pdfDark = false
@@ -956,7 +1050,7 @@ enum SmokeTest {
                     (String(describing: type(of: layer)).hasSuffix("AnnotationEffect") ? [layer.contentsScale] : []) + (layer.sublayers ?? []).flatMap(effects)
                 }
                 let marks = viewer.pane.view.layer.map(effects) ?? []
-                check("marks are drawn at the zoom, as the pages are", !marks.isEmpty && marks.allSatisfy { $0 >= 5.9 }, marks)
+                check("marks are drawn at the zoom, as the pages are", !marks.isEmpty && marks.allSatisfy { $0 >= 3 * (viewer.pane.window?.backingScaleFactor ?? 1) - 0.1 }, marks)
                 viewer.zoom(to: 2)
                 await pause(600)
                 let after = Set(scales(viewer.pane.layer))
