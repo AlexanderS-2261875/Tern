@@ -96,6 +96,7 @@ private struct FormulaRow: View {
     let line: GraphLine
     let result: GraphResult?
     @State private var isHovered = false
+    @State private var fieldFrame = CGRect.zero
 
     private var isFocused: Bool { viewer.focused == line.id }
     /// A finished line shows as a formula, and as text again once it is clicked.
@@ -109,7 +110,12 @@ private struct FormulaRow: View {
                 if showsText {
                     FormulaField(viewer: viewer, id: line.id, text: line.text, isFocused: isFocused, isNote: line.isNote)
                         .frame(height: 22)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("graph")) } action: { if isFocused { viewer.fieldFrame = $0 } }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("graph")) } action: {
+                            fieldFrame = $0
+                            if viewer.focused == line.id { viewer.fieldFrame = $0 }
+                        }
+                        // A line that was there already does not move when it gets the keyboard.
+                        .onChange(of: isFocused, initial: true) { _, now in if now, fieldFrame != .zero { viewer.fieldFrame = fieldFrame } }
                 }
                 if let math = result?.math {
                     HStack(spacing: 0) {
@@ -275,12 +281,54 @@ struct FormulaField: NSViewRepresentable {
         let id: UUID
         weak var field: Field?
         private var isAccepting = false
+        /// Tells typing from deleting.
+        private var lastLength = 0
         var wasFocused = false
 
         init(viewer: GraphViewer, id: UUID) { (self.viewer, self.id) = (viewer, id) }
 
+        func controlTextDidBeginEditing(_ notification: Notification) { prepare() }
+
+        /// The window lends one editor to all its fields, so this one sets it up for formulas each time.
+        func prepare() {
+            guard let editor = field?.currentEditor() as? NSTextView else { return }
+            lastLength = editor.string.count
+            editor.isAutomaticQuoteSubstitutionEnabled = false
+            editor.isAutomaticDashSubstitutionEnabled = false
+            editor.isAutomaticTextReplacementEnabled = false
+            editor.isAutomaticSpellingCorrectionEnabled = false
+            editor.isAutomaticTextCompletionEnabled = false
+            editor.inlinePredictionType = .no
+            NotificationCenter.default.removeObserver(self, name: NSTextView.didChangeSelectionNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged), name: NSTextView.didChangeSelectionNotification, object: editor)
+        }
+
+        @objc private func selectionChanged(_ notification: Notification) {
+            guard !isAccepting, let editor = field?.currentEditor(), !viewer.suggestions.isEmpty else { return }
+            viewer.caretMoved(to: NSMaxRange(editor.selectedRange))
+        }
+
+        /// ⌃Space asks for the list, even after a single letter. The system's own list of words stays away.
+        func control(_ control: NSControl, textView: NSTextView, completions words: [String], forPartialWordRange range: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String] {
+            viewer.focused = id
+            viewer.suggest(for: textView.string, caret: textView.selectedRange().location, isAsked: true)
+            return []
+        }
+
+        /// Typing the parenthesis that completion put there already steps over it.
+        private func stepOver(_ editor: NSTextView) {
+            let text = editor.string as NSString, caret = editor.selectedRange().location
+            guard caret > 0, caret < text.length, text.substring(with: NSRange(location: caret - 1, length: 2)) == "))",
+                  editor.string.count(where: { $0 == ")" }) > editor.string.count(where: { $0 == "(" }) else { return }
+            isAccepting = true
+            editor.insertText("", replacementRange: NSRange(location: caret, length: 1))
+            isAccepting = false
+        }
+
         func controlTextDidChange(_ notification: Notification) {
             guard let field, !isAccepting else { return }
+            if let editor = field.currentEditor() as? NSTextView, field.stringValue.count > lastLength { stepOver(editor) }
+            lastLength = field.stringValue.count
             viewer.focused = id
             viewer.setText(field.stringValue, of: id)
             viewer.suggest(for: field.stringValue, caret: field.currentEditor()?.selectedRange.location ?? 0)
@@ -301,6 +349,7 @@ struct FormulaField: NSViewRepresentable {
             // Through the editor, so that ⌘Z takes it back.
             editor.insertText(result.text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
             editor.setSelectedRange(NSRange(location: result.caret, length: 0))
+            lastLength = result.text.count
             isAccepting = false
         }
 
@@ -318,7 +367,10 @@ struct FormulaField: NSViewRepresentable {
             case #selector(NSResponder.insertBacktab(_:)): viewer.moveFocus(-1)
             case #selector(NSResponder.cancelOperation(_:)):
                 if isChoosing { viewer.dismissSuggestions() } else { textView.window?.makeFirstResponder(nil) }
-            case #selector(NSResponder.deleteBackward(_:)) where textView.string.isEmpty && viewer.lines.count > 1: viewer.delete(id)
+            case #selector(NSResponder.deleteBackward(_:)) where textView.string.isEmpty && viewer.lines.count > 1:
+                // Held down, it stops here instead of eating into the line above.
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { break }
+                viewer.delete(id)
             default: return false
             }
             return true
@@ -341,7 +393,11 @@ struct FormulaField: NSViewRepresentable {
         field.setAccessibilityLabel("Formula")
         context.coordinator.field = field
         let (viewer, id) = (viewer, id)
-        field.onFocus = { if viewer.focused != id { viewer.focused = id } }
+        field.isAutomaticTextCompletionEnabled = false
+        field.onFocus = { [weak coordinator = context.coordinator] in
+            coordinator?.prepare()
+            if viewer.focused != id { viewer.focused = id }
+        }
         return field
     }
 
@@ -390,14 +446,18 @@ private struct SuggestionList: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(viewer.suggestions.enumerated()), id: \.element.id) { index, entry in
-                            row(entry, isChosen: index == viewer.suggested).id(index)
-                                .onTapGesture { viewer.acceptSuggestion(entry) }
-                                .onHover { if $0 { viewer.suggested = index } }
+                            Button { viewer.acceptSuggestion(entry) } label: { row(entry, isChosen: index == viewer.suggested) }
+                                .buttonStyle(.plain)
+                                .focusable(false)
+                                .onContinuousHover { phase in
+                                    if case .active = phase, NSEvent.mouseLocation != viewer.pointerAtRest, viewer.suggested != index { viewer.suggested = index }
+                                }
                         }
                     }
                     .padding(4)
                 }
-                .onChange(of: viewer.suggested) { _, index in scroll.scrollTo(index) }
+                // By name: rows known by their place would keep showing what stood there before.
+                .onChange(of: chosen?.id) { _, id in if let id { scroll.scrollTo(id) } }
             }
         }
         .frame(width: Self.width, height: Self.height(viewer.suggestions.count))

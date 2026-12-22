@@ -37,6 +37,8 @@ final class GraphViewer {
     @ObservationIgnored var takeKeyboard: () -> Void = {}
     /// Where the line being typed in is, in the graph's own view.
     var fieldFrame = CGRect.zero
+    /// Where the pointer was when the list opened. Only moving it chooses, not the list appearing under it.
+    @ObservationIgnored private(set) var pointerAtRest = NSPoint.zero
     @ObservationIgnored private var word = NSRange(location: 0, length: 0)
 
     private static let usual = -10.0...10.0
@@ -219,13 +221,14 @@ final class GraphViewer {
     // MARK: Completion
 
     /// Looks at the word before the caret.
-    func suggest(for text: String, caret: Int) {
+    func suggest(for text: String, caret: Int, isAsked: Bool = false) {
         let before = (text as NSString).substring(to: min(caret, text.utf16.count))
         guard !before.contains("#"), let match = before.firstMatch(of: /[A-Za-z_][A-Za-z0-9_]*$/) else { return dismissSuggestions() }
         let found = String(match.output)
         let start = before[..<match.range.lowerBound]
         // One letter is a variable far more often than the start of a function, and Return must not change it.
-        guard found.count > 1, GraphLibrary.constants[found] == nil else { return dismissSuggestions() }
+        let isKnown = GraphLibrary.isWhole(found) || lines.contains { $0.id != focused && $0.text.prefixMatch(of: /\s*([A-Za-z_]\w*)\s*=/).map { String($0.output.1) } == found }
+        guard isAsked || (found.count > 1 && !isKnown) else { return dismissSuggestions() }
         let own = lines.compactMap { line -> GraphLibrary.Entry? in
             guard line.id != focused, let match = line.text.prefixMatch(of: /\s*([A-Za-z_]\w*)\s*(\([^)]*\))?\s*=/) else { return nil }
             let name = String(match.output.1)
@@ -235,14 +238,18 @@ final class GraphViewer {
         }
         // A whole curve only makes sense on an empty line.
         let isAlone = start.allSatisfy(\.isWhitespace)
-        let matches = GraphLibrary.matches(found).filter { $0.kind != .curve || isAlone }
+        let matches = GraphLibrary.matches(found).filter { entry in (entry.kind != .curve || isAlone) && !own.contains { $0.name == entry.name } }
         let isDone = matches.count == 1 && matches[0].name == found
         suggestions = isDone ? own : Array((own + matches).prefix(40))
         suggested = 0
+        pointerAtRest = NSEvent.mouseLocation
         word = NSRange(location: start.utf16.count, length: found.utf16.count)
     }
 
     func dismissSuggestions() { if !suggestions.isEmpty { suggestions = [] } }
+
+    /// The list belongs to the word before the caret, and goes when the caret leaves it.
+    func caretMoved(to place: Int) { if place != NSMaxRange(word) { dismissSuggestions() } }
 
     /// Returns the new text and where the caret goes.
     func accept(_ entry: GraphLibrary.Entry, in text: String) -> (text: String, caret: Int)? {
@@ -251,13 +258,14 @@ final class GraphViewer {
         var insert = entry.insert
         // The parentheses may be there already.
         let rest = old.substring(from: NSMaxRange(word))
-        if entry.kind != .curve, rest.hasPrefix("("), let open = insert.firstIndex(of: "(") { insert = insert[..<open] + "|" }
+        var isInside = false
+        if entry.kind != .curve, !insert.hasPrefix("("), rest.hasPrefix("("), let open = insert.firstIndex(of: "(") { (insert, isInside) = (insert[..<open] + "|", true) }
         // A point cannot follow y =; there only the call itself fits.
         if entry.kind == .formula, insert.hasPrefix("("), !old.substring(to: word.location).allSatisfy(\.isWhitespace),
            let call = insert.firstRange(of: entry.name), let end = insert[call.lowerBound...].firstIndex(of: ")") { insert = insert[call.lowerBound...end] + "|" }
         let caret = insert.firstIndex(of: "|").map { insert[..<$0].utf16.count } ?? insert.utf16.count
         let result = old.replacingCharacters(in: word, with: insert.replacing("|", with: "", maxReplacements: 1))
-        let place = word.location + caret
+        let place = word.location + caret + (isInside ? 1 : 0)
         dismissSuggestions()
         if let id = focused {
             setText(result, of: id)

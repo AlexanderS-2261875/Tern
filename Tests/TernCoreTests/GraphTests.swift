@@ -161,6 +161,7 @@ struct GraphTests {
             #expect(drawing.map { !$0.lines.isEmpty || !$0.dots.isEmpty } == true, "\(entry.name) draws nothing")
         }
         #expect(GraphLibrary.matches("gau").first?.name == "normal")
+        #expect(GraphLibrary.isWhole("beta") && !GraphLibrary.isWhole("gamma") && !GraphLibrary.isWhole("sin"))
         #expect(GraphLibrary.matches("si").first?.name == "sin")
     }
 

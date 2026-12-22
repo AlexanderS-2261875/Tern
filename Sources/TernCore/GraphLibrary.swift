@@ -196,6 +196,11 @@ public enum GraphLibrary {
         return functions + made + curves
     }()
 
+    /// Words that are complete as they are: suggesting something longer would only get in the way of Return.
+    public static func isWhole(_ word: String) -> Bool {
+        constants[word] != nil || ["for", "in", "if", "else", "and", "or", "not"].contains(word) || (GraphTypesetter.greek[word] != nil && !functionNames.contains(word))
+    }
+
     /// The best matches first: names that start with the word, then names and descriptions that hold it.
     public static func matches(_ word: String) -> [Entry] {
         let word = word.lowercased()
@@ -206,7 +211,7 @@ public enum GraphLibrary {
             guard word.count > 1 else { return nil }
             if entry.words.split(separator: " ").contains(where: { $0.hasPrefix(word) }) { return 2 }
             if entry.name.split(separator: "_").contains(where: { $0.hasPrefix(word) }) { return 2 }
-            return word.count > 2 && entry.detail.lowercased().contains(word) ? 3 : nil
+            return word.count > 2 && entry.detail.lowercased().split(whereSeparator: { !$0.isLetter }).contains(where: { $0.hasPrefix(word) }) ? 3 : nil
         }
         return entries.enumerated().compactMap { index, entry in rank(entry).map { (entry, $0, index) } }
             .sorted { ($0.1, $0.2) < ($1.1, $1.2) }.map(\.0)

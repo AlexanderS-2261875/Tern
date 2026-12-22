@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=notebook, graph, windows or safety runs one part.
+/// TERN_ONLY=notebook, graph, completion, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -14,6 +14,8 @@ enum SmokeTest {
         Task {
             if variables["TERN_ONLY"] == "notebook" {
                 await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "completion" {
+                await runGraphCompletion(model, shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "graph" {
                 await runGraph(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "safety" {
@@ -156,6 +158,126 @@ enum SmokeTest {
         Drafts.finish()
     }
 
+    /// Completion in a graph, with real key presses and clicks.
+    private static func runGraphCompletion(_ model: AppModel, shots: URL) async {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await pause(1000)
+        model.newGraph()
+        await pause(700)
+        guard let graph = model.active?.graph, let window = NSApp.windows.first(where: \.isVisible) else { return check("a new graph opens", false) }
+        func editor() -> NSTextView? { window.firstResponder as? NSTextView }
+        func key(_ code: UInt16, _ characters: String) async {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                window.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                  context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!)
+            }
+            await pause(60)
+        }
+        func type(_ text: String) async {
+            for letter in text { await key(0, String(letter)) }
+            await pause(200)
+        }
+        func plane(_ view: NSView?) -> GraphCanvas.Plane? { view.flatMap { ($0 as? GraphCanvas.Plane) ?? $0.subviews.lazy.compactMap(plane).first } }
+        func fields(_ view: NSView?) -> [FormulaField.Field] { view.map { ($0 as? FormulaField.Field).map { [$0] } ?? $0.subviews.flatMap(fields) } ?? [] }
+        /// From the graph's own coordinates, which count down from its top left corner.
+        func place(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            let right = plane(window.contentView)!, frame = right.convert(right.bounds, to: nil)
+            return NSPoint(x: frame.minX - 341 + x, y: frame.maxY - y)
+        }
+        func click(_ point: NSPoint) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+                await pause(40)
+            }
+            await pause(300)
+        }
+        func isBesideItsLine() -> Bool {
+            guard let field = fields(window.contentView).first(where: { $0.currentEditor() != nil }) else { return false }
+            let frame = field.convert(field.bounds, to: nil), corner = place(graph.fieldFrame.minX, graph.fieldFrame.maxY)
+            return abs(frame.minY - corner.y) < 6 && abs(frame.minX - corner.x) < 6
+        }
+        let (down, tab, back, left, escape) = (("\u{F701}", UInt16(125)), ("\t", UInt16(48)), ("\u{7F}", UInt16(51)), ("\u{F702}", UInt16(123)), ("\u{1B}", UInt16(53)))
+        func press(_ key_: (String, UInt16)) async { await key(key_.1, key_.0); await pause(200) }
+
+        await type("y = si")
+        check("typing two letters offers functions", graph.suggestions.first?.name == "sin", graph.suggestions.map(\.name))
+        check("the list is beside its line", isBesideItsLine(), graph.fieldFrame)
+        await press(down)
+        check("the down arrow chooses the next", graph.suggested == 1, graph.suggested)
+        await press(escape)
+        check("Escape closes it and stays in the line", graph.suggestions.isEmpty && editor() != nil)
+        await type("n")
+        await press(tab)
+        check("Tab accepts", graph.lines[0].text == "y = sin()" && editor()?.selectedRange().location == 8, "\(graph.lines[0].text) \(String(describing: editor()?.selectedRange()))")
+        await type("x) + 1")
+        check("typing the closing parenthesis steps over it", graph.lines[0].text == "y = sin(x) + 1", graph.lines[0].text)
+
+        // Lines that wait empty, then a click into one of them.
+        let first = graph.insert(), second = graph.insert()
+        await pause(500)
+        check("empty lines are there", graph.lines.count == 3 && graph.focused == second)
+        let waiting = fields(window.contentView).first { $0.stringValue.isEmpty && $0.currentEditor() == nil }
+        if let waiting { await click(waiting.convert(NSPoint(x: 30, y: 10), to: nil)) }
+        check("a click goes into the line", graph.focused == first, graph.lines.map(\.text))
+        await type("ga")
+        check("the list follows to that line", isBesideItsLine(), graph.fieldFrame)
+        await shot("completion-1-line", shots)
+        let list = graph.fieldFrame
+        await click(place(list.minX + 60, list.maxY + 6 + 113 + 4 + 13 + 26))
+        check("a click takes the second suggestion", graph.lines[1].text.hasPrefix("gamma_pdf(") || graph.lines[1].text.hasPrefix("gamma("), "\(graph.lines[1].text) \(graph.suggestions.map(\.name))")
+        check("and typing goes on in the line", editor() != nil && graph.focused == first)
+
+        // Moving away from the word must not leave a list that would replace the wrong part.
+        graph.focused = second
+        await pause(300)
+        await type("2*co")
+        await press(left)
+        await press(left)
+        await press(left)
+        check("moving the caret away closes the list", graph.suggestions.isEmpty, graph.suggestions.map(\.name))
+        editor()?.moveToEndOfDocument(nil)
+        await type("s")
+        await press(tab)
+        check("accepts at the end again", graph.lines.last?.text == "2*cos()", graph.lines.last?.text ?? "")
+        // The name in front of parentheses that are there already.
+        editor()?.setSelectedRange(NSRange(location: 2, length: 3))
+        await type("tan")
+        await press(tab)
+        check("keeps the parentheses that are there", graph.lines.last?.text == "2*tan()" && editor()?.selectedRange().location == 6, "\(graph.lines.last?.text ?? "") \(String(describing: editor()?.selectedRange()))")
+        editor()?.moveToEndOfDocument(nil)
+        graph.insert(text: "beta = 2")
+        graph.focused = second
+        await pause(300)
+        editor()?.selectAll(nil)
+        await type("3*beta")
+        check("a name of one's own is left alone", graph.suggestions.isEmpty, graph.suggestions.map(\.name))
+        editor()?.selectAll(nil)
+        await type("s")
+        check("one letter opens nothing", graph.suggestions.isEmpty)
+        // The rows must follow the word: the picture has to show range on top, not radians.
+        editor()?.selectAll(nil)
+        await type("ra")
+        await pause(300)
+        await type("n")
+        check("the list narrows to range", graph.suggestions.first?.name == "range", graph.suggestions.map(\.name))
+        await shot("completion-3-narrowed", shots)
+        await press(escape)
+        editor()?.selectAll(nil)
+        await type("s")
+        editor()?.complete(nil)
+        await pause(200)
+        check("until asked for", graph.suggestions.first?.name == "sin", graph.suggestions.map(\.name))
+        await press(escape)
+        editor()?.moveToEndOfDocument(nil)
+        editor()?.selectAll(nil)
+        await press(back)
+        await type("sqrt")
+        await press(("(", 0))
+        check("typing on past a full name closes the list", graph.suggestions.isEmpty && editor()?.string == "sqrt(", editor()?.string ?? "")
+        await shot("completion-2-end", shots)
+    }
+
     /// Types formulas into a graph the way a person would.
     private static func runGraph(_ model: AppModel, demo: URL, shots: URL) async {
         NSApp.appearance = NSAppearance(named: .aqua)
@@ -253,7 +375,9 @@ enum SmokeTest {
         }
         await pause(100)
         print("     60 moves took \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-        model.close(document)
+        print("     unsaved at the end: \(document.isDirty)")
+        // Closing would ask about the changes, and nobody is there to answer.
+        model.discardAll()
     }
 
     /// Runs cells on a real kernel. TERN_NOTEBOOK names a notebook to take a picture of as well.

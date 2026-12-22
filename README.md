@@ -122,7 +122,7 @@ cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`
 | `2**10 / 3` | the answer |
 
 - Completion offers functions and ready-made formulas by name or meaning: “gau” finds the normal distribution, “fourier” the
-  square wave. The list shows each formula typeset, and accepting one adds sliders for its parameters
+  square wave. The list shows each formula typeset, and accepting one adds sliders for its parameters. It starts at two letters; ⌃Space asks for it after one
 - `for t in (0, 12*pi)` sets where a curve starts and ends without picking out values
 - Drag or scroll to move, pinch or ⌘-scroll to zoom, ⌘+ and ⌘− too, ⌘0 to go back. The axes are ranges in the status bar; type others there
 - Point at a curve to read its values. Right-click a formula to copy it as LaTeX, or the plane to copy a picture
