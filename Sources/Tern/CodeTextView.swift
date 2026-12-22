@@ -2,7 +2,7 @@ import AppKit
 import TernCore
 
 /// An NSTextView with the typing behaviour programmers expect.
-final class CodeTextView: NSTextView {
+class CodeTextView: NSTextView {
     var language = Language.plain
     var unit = "    "
     var onType: (String) -> Void = { _ in }

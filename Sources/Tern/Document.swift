@@ -18,7 +18,9 @@ final class Document: Identifiable {
     let id = UUID()
     var url: URL?
     var language: Language
-    var isDirty = false
+    var isDirty = false {
+        didSet { if !isDirty { discardDraft() } }
+    }
     var problems: [Problem] = []
     var line = 1
     var column = 1
@@ -35,12 +37,19 @@ final class Document: Identifiable {
     @ObservationIgnored private var usesCRLF = false
     @ObservationIgnored private var hasBOM = false
     @ObservationIgnored private var diskDate: Date?
+    /// The folder of the project this tab is in, for a draft to come back to.
+    @ObservationIgnored var projectPath: String?
+    @ObservationIgnored private var draftID = UUID()
+    @ObservationIgnored private var draft: Task<Void, Never>?
     @ObservationIgnored private(set) lazy var editor = EditorController(document: self)
     /// Set for a picture, which is looked at instead of edited.
     @ObservationIgnored private(set) var viewer: ImageViewer?
 
     /// Set for a PDF, which is read and marked up in its own view.
     @ObservationIgnored private(set) var pdf: PDFViewer?
+
+    /// Set for a Jupyter notebook, which is shown as cells.
+    @ObservationIgnored private(set) var notebook: NotebookViewer?
 
     var name: String { url?.lastPathComponent ?? "Untitled" }
 
@@ -79,6 +88,17 @@ final class Document: Identifiable {
         }
         savedText = try read(url)
         language = .detect(filename: url.lastPathComponent, content: savedText)
+        // A notebook Tern cannot read is still a text file.
+        if url.pathExtension.lowercased() == "ipynb", let notebook = try? NotebookViewer(url: url, text: savedText) {
+            notebook.onDirtyChange = { [weak self] dirty in
+                if self?.isDirty != dirty { self?.isDirty = dirty }
+                self?.keepDraft()
+            }
+            self.notebook = notebook
+            savedText = ""
+            // The environment and Run belong to its Python cells.
+            language = .python
+        }
     }
 
     private func read(_ url: URL) throws -> String {
@@ -86,9 +106,10 @@ final class Document: Identifiable {
         guard size < 50_000_000 else { throw LoadError.tooLarge }
         let date = Self.modificationDate(of: url)
         var data = try Data(contentsOf: url)
-        hasBOM = data.starts(with: [0xEF, 0xBB, 0xBF])
+        // Remembered only once the file turns out to be text: a failed reload must not change how this one is saved.
+        let hasBOM = data.starts(with: [0xEF, 0xBB, 0xBF])
         if hasBOM { data = Data(data.dropFirst(3)) }
-        let text: String
+        let text: String, encoding: String.Encoding
         if let utf8 = String(data: data, encoding: .utf8) {
             guard !data.prefix(8000).contains(0) else { throw LoadError.notText }
             (text, encoding) = (utf8, .utf8)
@@ -99,9 +120,9 @@ final class Document: Identifiable {
         } else {
             throw LoadError.notText
         }
-        diskDate = date
-        usesCRLF = text.utf8.contains(13) && text.contains("\r\n")
-        return usesCRLF ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        (self.hasBOM, self.encoding, diskDate) = (hasBOM, encoding, date)
+        usesCRLF = TextFile.usesCRLF(text)
+        return text.utf8.contains(13) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
     }
 
     func write(to destination: URL) throws {
@@ -111,14 +132,21 @@ final class Document: Identifiable {
             diskDate = Self.modificationDate(of: destination)
             return
         }
-        let text = editor.text
+        let text = notebook?.text ?? editor.text
         let output = usesCRLF ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
         // Text typed into a Latin-1 file may no longer fit in it.
         if !output.canBeConverted(to: encoding) { encoding = .utf8 }
         guard var data = output.data(using: encoding) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
         if hasBOM { data = Data([0xEF, 0xBB, 0xBF]) + data }
         // Write through a symlink instead of replacing it.
-        try data.write(to: destination.resolvingSymlinksInPath(), options: .atomic)
+        try TextFile.write(data, to: destination.resolvingSymlinksInPath())
+        if let notebook {
+            url = destination
+            notebook.url = destination
+            diskDate = Self.modificationDate(of: destination)
+            notebook.markSaved()
+            return
+        }
         if url != destination {
             url = destination
             let detected = Language.detect(filename: destination.lastPathComponent, content: text)
@@ -156,9 +184,63 @@ final class Document: Identifiable {
             diskDate = Self.modificationDate(of: url)
             return pdf.load()
         }
+        let known = diskDate
         guard changedOnDisk, !isDirty, let url, let text = try? read(url) else { return }
+        if let notebook {
+            // Half written, perhaps. Saving still has to ask before it replaces what is there.
+            if !notebook.load(text) { diskDate = known }
+            return
+        }
         savedText = text
         editor.replaceAll(with: text)
+    }
+
+    /// The file was renamed or moved, along with what shows it.
+    func moved(to url: URL) {
+        self.url = url
+        viewer?.url = url
+        pdf?.url = url
+        notebook?.url = url
+    }
+
+    // MARK: Drafts
+
+    /// Puts unsaved text aside, at most every few seconds however fast it changes.
+    func keepDraft() {
+        guard isDirty, draft == nil, pdf == nil, viewer == nil else { return }
+        draft = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            draft = nil
+            guard isDirty else { return }
+            Drafts.save(Draft(id: draftID, path: url?.path, project: projectPath, language: language.rawValue,
+                              text: notebook?.text ?? editor.text, diskDate: diskDate))
+        }
+    }
+
+    /// The text was saved, or the user chose to lose it.
+    func discardDraft() {
+        draft?.cancel()
+        draft = nil
+        Drafts.remove(draftID)
+    }
+
+    /// Shows a draft as unsaved changes, under the same name so that saving clears it.
+    func recover(_ found: Draft) {
+        draftID = found.id
+        // If the file changed since, saving asks first, as it would have.
+        if url != nil { diskDate = found.diskDate }
+        if let notebook {
+            notebook.load(found.text, isSaved: false)
+        } else {
+            if url == nil, let language = Language(rawValue: found.language), language != self.language {
+                self.language = language
+                editor.languageChanged()
+            }
+            editor.replaceAll(with: found.text)
+        }
+        // The file already holds this text.
+        if !isDirty { discardDraft() }
     }
 
     private static func modificationDate(of url: URL) -> Date? {

@@ -149,12 +149,33 @@ final class AppModel {
         projects = stored.map { Project(folder: URL(filePath: $0, directoryHint: .isDirectory)) }
         for project in projects + [loose] { project.pending = preferences.sessions[project.key] }
         bring(projects.first { $0.key == preferences.currentProject } ?? projects.first ?? loose)
+        recoverDrafts()
     }
 
-    private func rememberFiles() {
+    /// Brings back what was unsaved when Tern last ended without asking.
+    private func recoverDrafts() {
+        let front = project
+        for draft in Drafts.all() {
+            if let owner = projects.first(where: { $0.key == draft.project }) { switchTo(owner) }
+            let url = draft.path.map { URL(filePath: $0) }
+            if let url, FileManager.default.fileExists(atPath: url.path) {
+                open(url)
+                guard let document = active, document.url?.path == url.standardizedFileURL.path else { continue }
+                document.recover(draft)
+            } else {
+                // Its file is gone, but the text need not be.
+                newDocument()
+                active?.recover(draft)
+            }
+        }
+        switchTo(front)
+    }
+
+    private func rememberFiles(of project: Project? = nil) {
+        let project = project ?? self.project
         // A project that never came to the front still has its files waiting.
         guard isMain, project.pending == nil else { return }
-        preferences.sessions[project.key] = .init(files: documents.compactMap { $0.url?.path }, active: active?.url?.path)
+        preferences.sessions[project.key] = .init(files: project.documents.compactMap { $0.url?.path }, active: project.active?.url?.path)
     }
 
     private func rememberProjects() {
@@ -207,9 +228,7 @@ final class AppModel {
         }
         let wasInFront = closing === project
         for document in closing.documents {
-            checks.removeValue(forKey: document.id)?.cancel()
-            document.editor.assist.dismiss()
-            python.detach(document)
+            retire(document)
         }
         closing.documents = []
         closing.active = nil
@@ -231,6 +250,7 @@ final class AppModel {
     func shutDown() {
         runner.stop()
         watcher?.stop()
+        allDocuments.forEach { $0.notebook?.shutDown() }
         for project in projects + [loose] where project.hasTerminal { project.terminal.stop() }
     }
 
@@ -248,18 +268,36 @@ final class AppModel {
 
     /// Lets a tab go to another window. Its text, undo history and language server go with it.
     func release(_ document: Document) {
-        guard let owner = (projects + [loose]).first(where: { $0.documents.contains { $0 === document } }),
-              let index = owner.documents.firstIndex(where: { $0 === document }) else { return }
+        guard owner(of: document) != nil else { return }
         checks.removeValue(forKey: document.id)?.cancel()
         document.editor.assist.dismiss()
-        (document.viewer as? PDFViewer)?.rebuild()
+        document.pdf?.rebuild()
+        takeOut(document)
+    }
+
+    private func owner(of document: Document) -> Project? {
+        (projects + [loose]).first { $0.documents.contains { $0 === document } }
+    }
+
+    /// Ends the work that goes on for a document whose tab closes.
+    private func retire(_ document: Document) {
+        checks.removeValue(forKey: document.id)?.cancel()
+        document.editor.assist.dismiss()
+        python.detach(document)
+        document.notebook?.shutDown()
+        document.discardDraft()
+    }
+
+    /// Removes a tab from the project it is in, which need not be the one in front.
+    private func takeOut(_ document: Document) {
+        guard let owner = owner(of: document), let index = owner.documents.firstIndex(where: { $0 === document }) else { return }
         owner.documents.remove(at: index)
         if owner.active === document {
             owner.active = nil
             let next = owner.documents.isEmpty ? nil : owner.documents[min(index, owner.documents.count - 1)]
             if owner === project, let next { activate(next) } else { owner.active = next }
         }
-        if owner === project { rememberFiles() }
+        rememberFiles(of: owner)
         workspace?.closeIfEmpty(self)
     }
 
@@ -271,9 +309,7 @@ final class AppModel {
     /// Lets go of every tab, once the user has agreed to what happens to unsaved changes.
     func discardAll() {
         for document in allDocuments {
-            checks.removeValue(forKey: document.id)?.cancel()
-            document.editor.assist.dismiss()
-            python.detach(document)
+            retire(document)
         }
         for project in projects + [loose] { (project.documents, project.active) = ([], nil) }
     }
@@ -336,7 +372,7 @@ final class AppModel {
 
     /// Brings this window and one of its tabs to the front.
     private func show(_ document: Document) {
-        if let owner = projects.first(where: { $0.documents.contains { $0 === document } }) { switchTo(owner) }
+        if let owner = owner(of: document) { switchTo(owner) }
         activate(document)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -472,7 +508,8 @@ final class AppModel {
     private func moved(_ url: URL, to destination: URL) {
         for document in allDocuments {
             guard let path = document.url?.path, path == url.path || path.hasPrefix(url.path + "/") else { continue }
-            document.url = URL(filePath: destination.path + path.dropFirst(url.path.count))
+            document.moved(to: URL(filePath: destination.path + path.dropFirst(url.path.count)))
+            guard document.notebook == nil, document.pdf == nil, document.viewer == nil else { continue }
             let language = Language.detect(filename: document.name, content: document.editor.text)
             if language != document.language { setLanguage(language, for: document) }
         }
@@ -503,8 +540,10 @@ final class AppModel {
 
     private func add(_ document: Document) {
         documents.append(document)
+        document.projectPath = folder?.path
         document.editor.onChange = { [weak self, weak document] in
             if let document {
+                document.keepDraft()
                 document.textVersion += 1
                 self?.scheduleCheck(document)
             }
@@ -514,6 +553,13 @@ final class AppModel {
         }
         document.editor.textView.onCommandClick = { [weak self] in self?.goToDefinition() }
         document.editor.textView.onCommandRightClick = { [weak self] in self?.findUsages() }
+        document.notebook?.makeCommand = { [weak self, weak document] in
+            // Asked through the window that holds the tab now.
+            guard let self, let document, let url = document.url else { return nil }
+            let holder = workspace?.holder(of: url)?.model ?? self
+            holder.updateChoice(document)
+            return holder.tools.uv.map { NotebookKernel.command(for: url, choice: document.choice, uv: $0) }
+        }
         updateChoice(document)
     }
 
@@ -521,9 +567,11 @@ final class AppModel {
         if active !== document { active?.editor.assist.dismiss() }
         active = document
         document.editor.setFontSize(preferences.fontSize)
+        document.notebook?.setFontSize(preferences.fontSize)
         rememberFiles()
         updateChoice(document)
         scheduleCheck(document, delay: .zero)
+        if let notebook = document.notebook { return notebook.focusSelected() }
         DispatchQueue.main.async {
             let view: NSView = document.viewer?.pane ?? document.pdf?.pane.view ?? document.editor.textView
             view.window?.makeFirstResponder(view)
@@ -540,24 +588,14 @@ final class AppModel {
     }
 
     private func remove(_ document: Document) {
-        guard let index = documents.firstIndex(where: { $0 === document }) else { return }
-        checks.removeValue(forKey: document.id)?.cancel()
-        document.editor.assist.dismiss()
-        python.detach(document)
-        documents.remove(at: index)
-        if active === document {
-            active = nil
-            if !documents.isEmpty { activate(documents[min(index, documents.count - 1)]) }
-        }
-        rememberFiles()
-        workspace?.closeIfEmpty(self)
+        retire(document)
+        takeOut(document)
     }
 
     /// Asks about unsaved changes. Returns false if the user cancels.
     func confirmClose(_ closing: [Document]) -> Bool {
         for document in closing where document.isDirty {
-            activate(document)
-            window?.makeKeyAndOrderFront(nil)
+            show(document)
             let alert = NSAlert()
             alert.messageText = "Save changes to “\(document.name)”?"
             alert.informativeText = "Your changes will be lost if you don’t save them."
@@ -587,6 +625,11 @@ final class AppModel {
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let chosen = panel.url else { return false }
             destination = chosen.standardizedFileURL
+            // Two tabs on one file would overwrite each other.
+            if let held = workspace?.holder(of: chosen.standardizedFileURL), held.document !== document {
+                alert("“\(held.document.name)” is open in another tab", "Close that tab first, or choose another name.")
+                return false
+            }
         } else if document.changedOnDisk {
             let alert = NSAlert()
             alert.messageText = "“\(document.name)” was changed by another program"
@@ -624,6 +667,7 @@ final class AppModel {
         }
         preferences.fontSize = delta.map { min(32, max(9, preferences.fontSize + $0)) } ?? 13
         active?.editor.setFontSize(preferences.fontSize)
+        active?.notebook?.setFontSize(preferences.fontSize)
     }
 
     private func alert(_ title: String, _ detail: String) {
@@ -785,7 +829,15 @@ final class AppModel {
 
     var canRun: Bool { active.map { RunPlan.canRun($0.language) } ?? false }
 
+    /// A notebook runs in its own kernel, beside whatever the output panel runs.
+    var isRunning: Bool { active?.notebook.map(\.isBusy) ?? runner.isRunning }
+
+    func stop() {
+        if let notebook = active?.notebook { notebook.stop() } else { runner.stop() }
+    }
+
     func run() {
+        if let notebook = active?.notebook { return notebook.runAll() }
         guard let document = active, canRun, !runner.isRunning else { return }
         if document.isDirty || document.url == nil { guard save(document) else { return } }
         guard let url = document.url else { return }
@@ -814,6 +866,8 @@ final class AppModel {
 
     func scheduleCheck(_ document: Document, delay: Duration = .milliseconds(450)) {
         checks[document.id]?.cancel()
+        // Cells are not checked yet.
+        guard document.notebook == nil else { return }
         checks[document.id] = Task { [weak self, weak document] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             // A half-typed name is not a mistake yet.
@@ -1046,6 +1100,16 @@ final class AppModel {
     }
 
     func renameSymbol(to name: String) async {
+        // The answer counts lines and columns in the text the server has, so it needs what every tab holds now,
+        // and those places are only right while nothing is typed.
+        let tabs = (workspace?.all ?? [self]).flatMap(\.allDocuments)
+        var versions: [UUID: Int] = [:]
+        if let server = active?.server, server.state == .ready {
+            for document in tabs where document.server === server {
+                _ = server.sync(document)
+                versions[document.id] = document.editor.version
+            }
+        }
         guard let (origin, answer) = await ask("textDocument/rename", ["newName": .string(name)]) else {
             return alert("Could not rename", "Python does not allow that name, or there is nothing to rename here.")
         }
@@ -1053,6 +1117,11 @@ final class AppModel {
         guard !changes.isEmpty else { return alert("Nothing to rename", "Put the caret on a name defined in your own code.") }
         guard !changes.keys.contains(where: { $0.path.contains("/site-packages/") || $0.path.contains("/.cache/") }) else {
             return alert("Could not rename", "That name is defined in an installed package.")
+        }
+        let touched = tabs.filter { document in changes.keys.contains { $0.absoluteString == document.serverURI || $0.standardizedFileURL.path == document.url?.path } }
+        // A tab the server does not follow is known to it only as the file on disk.
+        guard touched.allSatisfy({ document in versions[document.id].map { $0 == document.editor.version } ?? !document.isDirty }) else {
+            return alert("Nothing was renamed", "The text changed in the meantime, or another tab with this name has unsaved changes. Save, then try again.")
         }
         // Other files open as unsaved tabs, so every change can be seen and undone.
         for (url, edits) in changes {
@@ -1115,7 +1184,7 @@ final class AppModel {
     func searchProject(_ query: String) async -> [PaletteItem] {
         guard let folder, query.count >= 2 else { return [] }
         var open: [String: String] = [:]
-        for document in (workspace?.others.flatMap(\.allDocuments) ?? []) + allDocuments { if let url = document.url { open[url.path] = document.editor.text } }
+        for document in (workspace?.others.flatMap(\.allDocuments) ?? []) + allDocuments { if let url = document.url { open[url.path] = document.notebook?.text ?? document.editor.text } }
         let found = await Self.search(for: query, under: folder, open: open)
         return found.map { path, match in
             PaletteItem(id: "\(path):\(match.line)", title: match.text, subtitle: "\(path):\(match.line)", icon: .symbol(.word), search: match.text,
@@ -1129,7 +1198,7 @@ final class AppModel {
         for path in await files(under: folder).sorted() {
             guard result.count < 300, !Task.isCancelled else { break }
             let url = folder.appending(path: path)
-            guard let text = open[url.path] ?? (try? Data(contentsOf: url)).flatMap(ProjectSearch.text) else { continue }
+            guard let text = open[url.path] ?? ProjectSearch.text(at: url) else { continue }
             result += ProjectSearch.matches(of: query, in: text, limit: 300 - result.count).map { (path, $0) }
         }
         return result

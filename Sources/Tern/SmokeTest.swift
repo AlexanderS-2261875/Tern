@@ -1,20 +1,29 @@
 #if DEBUG
 import AppKit
 import PDFKit
+import WebKit
 import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
+/// TERN_ONLY=notebook, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
         guard let demo = variables["TERN_SMOKE"], let shots = variables["TERN_SHOTS"] else { return }
         Task {
-            if variables["TERN_ONLY"] == "windows" {
+            if variables["TERN_ONLY"] == "notebook" {
+                await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "safety" {
+                await runSafety(model, demo: URL(filePath: demo))
+            } else if variables["TERN_ONLY"] == "windows" {
                 await runWindows(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else {
                 await run(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             }
+            // Leaving like this skips the normal quit, so the next run would bring back what this one typed.
+            model.workspace?.all.flatMap(\.allDocuments).forEach { $0.discardDraft() }
+            Drafts.finish()
             exit(0)
         }
     }
@@ -47,6 +56,205 @@ enum SmokeTest {
         await pause(100)
         while model.runner.isRunning { await pause(50) }
         await pause(200)
+    }
+
+    /// What must hold when things go wrong: a crash, a stubborn program, text that changes during a rename.
+    private static func runSafety(_ model: AppModel, demo: URL) async {
+        let first = demo.appending(path: "one"), second = demo.appending(path: "two")
+        for folder in [first, second] { try? FileManager.default.removeItem(at: folder) }
+        func write(_ url: URL, _ text: String) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        func append(_ text: String, to document: Document) {
+            let view = document.editor.textView
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+            view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        let note = first.appending(path: "note.txt"), book = first.appending(path: "book.ipynb"), other = second.appending(path: "other.txt")
+        write(note, "kept\n")
+        write(book, "{\"cells\": [{\"cell_type\": \"code\", \"execution_count\": null, \"id\": \"a\", \"metadata\": {}, \"outputs\": [], \"source\": [\"x = 1\"]}], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}")
+        write(other, "other\n")
+
+        // Unsaved text is on disk within seconds, and a new start brings it back.
+        model.open(first)
+        model.open(note)
+        append("typed", to: model.active!)
+        model.open(book)
+        let viewer = model.active!.notebook!
+        viewer.editor(for: viewer.cells[0]).textView.insertText("y = 2\n", replacementRange: NSRange(location: 0, length: 0))
+        await pause(2800)
+        let kept = Drafts.all()
+        check("unsaved text and cells are kept aside", kept.count == 2, kept.map(\.path))
+        write(note, "changed elsewhere\n")
+        let fresh = Workspace()
+        fresh.main.restore()
+        await pause(500)
+        let back = fresh.main.allDocuments
+        let text = back.first { $0.name == "note.txt" }, cells = back.first { $0.name == "book.ipynb" }
+        check("a new start brings the text back, unsaved", text?.editor.text == "kept\ntyped" && text?.isDirty == true, text?.editor.text ?? "none")
+        check("saving it would ask about the newer file", text?.changedOnDisk == true)
+        check("and the cells", cells?.notebook?.cells.first?.source == "y = 2\nx = 1" && cells?.isDirty == true)
+        fresh.main.discardAll()
+        fresh.stop()
+        model.discardAll()
+        check("nothing is kept once it is let go", Drafts.all().isEmpty, Drafts.all().count)
+
+        // A tab of a project in the background closes there, and leaves the project in front alone.
+        write(note, "kept\n")
+        model.open(first)
+        model.open(note)
+        let behind = model.active!
+        model.open(second)
+        model.open(other)
+        model.close(behind)
+        check("a background tab closes", !model.allDocuments.contains { $0 === behind } && model.active?.name == "other.txt", model.active?.name ?? "none")
+
+        // A renamed picture is still followed.
+        let picture = second.appending(path: "a.svg")
+        write(picture, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>")
+        model.open(picture)
+        model.submit(.rename(model.active!.url!), "b.svg")
+        write(second.appending(path: "b.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"10\"/>")
+        model.active!.reloadIfChanged()
+        check("a renamed picture still follows its file", (model.active?.viewer?.pixels).map { $0.width == $0.height * 3 } == true, "\(String(describing: model.active?.viewer?.pixels))")
+
+        // Stop ends a program that ignores being asked.
+        let run = Task { await model.runner.run([Command(URL(filePath: "/bin/sh"), ["-c", "trap '' TERM; while :; do /bin/sleep 0.1; done"], in: demo)], title: "stubborn") }
+        await pause(500)
+        model.runner.stop()
+        await pause(4200)
+        check("Stop ends a program that ignores it", !model.runner.isRunning)
+        if !model.runner.isRunning { _ = await run.value }
+
+        // Another tab changed and was not checked yet; the server must still place the edits right.
+        let helper = second.appending(path: "helper.py"), main = second.appending(path: "main.py")
+        write(helper, "def greet():\n    return 1\n")
+        write(main, "from helper import greet\n\nprint(greet())\n")
+        model.open(helper)
+        let library = model.active!
+        model.open(main)
+        // Knowing the installed Pythons can start the server anew.
+        for _ in 0..<150 where model.interpreters.isEmpty { await pause(100) }
+        await pause(300)
+        for _ in 0..<150 where model.active?.server?.state != .ready || library.server == nil { await pause(100) }
+        await pause(800)
+        library.editor.textView.insertText("# a new first line\n", replacementRange: NSRange(location: 0, length: 0))
+        model.active!.editor.goTo(line: 3, column: 7)
+        await model.renameSymbol(to: "welcome")
+        check("rename places edits in text only just typed", library.editor.text == "# a new first line\ndef welcome():\n    return 1\n"
+            && model.active?.editor.text == "from helper import welcome\n\nprint(welcome())\n", "\(library.editor.text)\n\(model.active?.name ?? "") \(model.active?.editor.text ?? "") \(model.allDocuments.map(\.name))")
+        model.discardAll()
+
+        // A page may not send the reader to a website by itself.
+        let page = HTMLPage()
+        page.show("<meta http-equiv=\"refresh\" content=\"0;url=http://127.0.0.1:8765/x.html\">hello", folder: demo)
+        await pause(2000)
+        check("HTML cannot leave the page by itself", page.view.url?.host() == nil, page.view.url as Any)
+        Drafts.finish()
+    }
+
+    /// Runs cells on a real kernel. TERN_NOTEBOOK names a notebook to take a picture of as well.
+    private static func runNotebook(_ model: AppModel, demo: URL, shots: URL) async {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(1200)
+        /// Drawing views into a picture leaves cells out, so this draws the layers, then the web views on top.
+        func shot(_ name: String, _ folder: URL) async {
+            await pause(700)
+            guard let view = NSApp.windows.first(where: \.isVisible)?.contentView?.superview,
+                  let context = CGContext(data: nil, width: Int(view.bounds.width), height: Int(view.bounds.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return print("NO WINDOW") }
+            // A window in the background may not have drawn everything yet; this makes it.
+            if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) { view.cacheDisplay(in: view.bounds, to: bitmap) }
+            await pause(300)
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { view.layer?.render(in: context) }
+            func pages(_ view: NSView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(pages) }
+            for page in pages(view) {
+                // A view's visible rectangle can reach past its own edges.
+                let shown = page.visibleRect.intersection(page.bounds)
+                guard !shown.isEmpty else { continue }
+                let configuration = WKSnapshotConfiguration()
+                configuration.rect = shown
+                guard let picture = try? await page.takeSnapshot(configuration: configuration),
+                      let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+                context.draw(image, in: page.convert(shown, to: nil))
+            }
+            guard let image = context.makeImage() else { return }
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name).png"))
+        }
+        let url = demo.appending(path: "demo.ipynb")
+        func code(_ id: String, _ source: String) -> String {
+            "{\"cell_type\": \"code\", \"execution_count\": null, \"id\": \"\(id)\", \"metadata\": {}, \"outputs\": [], \"source\": [\"\(source)\"]}"
+        }
+        let cells = ["{\"cell_type\": \"markdown\", \"id\": \"m\", \"metadata\": {}, \"source\": [\"# Clustering\\n\", \"A **small** notebook.\\n\", \"\\n\", \"| a | b |\\n\", \"|---|---|\\n\", \"| 1 | 2 |\"]}",
+                     code("a", "x = 6\\nprint('hello', x * 7)"), code("b", "import pandas as pd\\npd.DataFrame({'n': [1, 2], 'sum': [3, 4]})"),
+                     code("c", "import matplotlib.pyplot as plt\\nplt.figure(figsize=(5, 2.4))\\nplt.plot([1, 4, 9, 16])\\nplt.show()"),
+                     code("d", "1 / 0"), code("e", "print('not reached')")]
+        try? "{\"cells\": [\(cells.joined(separator: ","))], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}".write(to: url, atomically: true, encoding: .utf8)
+        model.open(demo)
+        model.open(url)
+        await pause(2000)
+        guard let document = model.active, let notebook = document.notebook else { return check("a notebook opens as cells", false) }
+        check("a notebook opens as cells", notebook.cells.count == 6 && !document.isDirty)
+        await shot("nb-1-opened", shots)
+        func finished() async {
+            for _ in 0..<1800 where notebook.isBusy { await pause(100) }
+            await pause(800)
+        }
+        func text(_ i: Int) -> String { notebook.cells[i].outputs.map { $0["text"].text + $0["data"]["text/plain"].text + ($0["ename"].string ?? "") }.joined() }
+        model.run()
+        await finished()
+        check("Run All prints", text(1) == "hello 42\n", "\(text(1)) \(notebook.kernel)")
+        check("shows a table", notebook.cells[2].outputs.first?["data"]["text/html"].text.contains("<table") == true, notebook.cells[2].outputs)
+        check("shows a plot", notebook.cells[3].outputs.contains { $0["data"]["image/png"] != .null }, notebook.cells[3].outputs.count)
+        check("stops at the first error", text(4) == "ZeroDivisionError" && notebook.cells[5].outputs.isEmpty, text(4) + text(5))
+        check("numbers the runs", notebook.cells[1].executionCount == 1 && notebook.cells[4].executionCount == 4)
+        check("new outputs make the tab unsaved", document.isDirty)
+        notebook.selected = notebook.cells[0].id
+        await shot("nb-2-ran", shots)
+
+        let first = notebook.cells[1].id
+        notebook.edit(first)
+        await pause(300)
+        let view = notebook.editor(for: notebook.cells[1]).textView
+        check("the cell takes the keyboard", view.window?.firstResponder === view)
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        view.insertText("\nx + 1", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0, windowNumber: view.window!.windowNumber,
+                                   context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        view.keyDown(with: key)
+        await finished()
+        check("Shift-Return runs the edited cell, variables kept", text(1) == "hello 42\n7", text(1))
+        check("and moves on", notebook.selected == notebook.cells[2].id)
+
+        notebook.insert(.code, at: 6)
+        let added = notebook.editor(for: notebook.cells[6]).textView
+        added.insertText("import time\ntime.sleep(60)", replacementRange: NSRange(location: 0, length: 0))
+        notebook.run(notebook.cells[6].id)
+        await pause(1500)
+        check("a long cell shows as running", model.isRunning)
+        await shot("nb-3-running", shots)
+        model.stop()
+        await finished()
+        check("Stop interrupts it", !model.isRunning && text(6) == "KeyboardInterrupt" && notebook.kernel == .ready, "\(text(6)) \(notebook.kernel)")
+
+        notebook.delete(notebook.cells[6].id)
+        check("saves", model.save(document) && !document.isDirty)
+        let saved = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        check("the file holds code and outputs", (try? Notebook(saved))?.cells.count == 6 && saved.contains("x + 1") && saved.contains("image/png"))
+        notebook.delete(first)
+        notebook.undoDelete()
+        check("a deleted cell comes back", notebook.cells[1].id == first && !document.isDirty)
+
+        if let path = ProcessInfo.processInfo.environment["TERN_NOTEBOOK"] {
+            model.open(URL(filePath: path))
+            await pause(2500)
+            await shot("nb-4-real", shots)
+            NSApp.appearance = NSAppearance(named: .aqua)
+            await pause(1500)
+            await shot("nb-5-light", shots)
+        }
+        model.close(document)
     }
 
     /// Marks up a PDF with real clicks and reads the saved file back.

@@ -36,9 +36,17 @@ public enum ProjectSearch {
         return result
     }
 
+    private static let sizeLimit = 2_000_000
+
+    /// The text of a file worth searching. Looks at the size first: a data set of gigabytes must not be read to be skipped.
+    public static func text(at url: URL) -> String? {
+        guard let size = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)[.size] as? Int, size <= sizeLimit else { return nil }
+        return (try? Data(contentsOf: url)).flatMap(text)
+    }
+
     /// Whether a file's bytes look like text worth searching.
     public static func text(from data: Data) -> String? {
-        guard data.count <= 2_000_000, !data.prefix(4096).contains(0) else { return nil }
+        guard data.count <= sizeLimit, !data.prefix(4096).contains(0) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 }

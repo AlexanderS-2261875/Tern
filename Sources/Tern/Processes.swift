@@ -164,6 +164,12 @@ final class Runner {
         guard let process, process.isRunning else { return }
         isCancelled = true
         process.terminate()
+        // Some programs ignore the request, or hang while cleaning up. The program and what it started share a group.
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            let id = process.processIdentifier
+            if process.isRunning { kill(getpgid(id) == id ? -id : id, SIGKILL) }
+        }
     }
 
     func send(_ line: String) {

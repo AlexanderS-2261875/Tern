@@ -36,7 +36,7 @@ struct MarkdownPreview: NSViewRepresentable {
         private var shown: (id: UUID, url: URL?)?
         private var isLoaded = false
         private var pending: Task<Void, Never>?
-        private var images: [String: (date: Date?, data: String)] = [:]
+        private static var images: [String: (date: Date?, data: String)] = [:]
 
         init(model: AppModel) { self.model = model }
 
@@ -48,7 +48,7 @@ struct MarkdownPreview: NSViewRepresentable {
                 if isSame { try? await Task.sleep(for: .milliseconds(120)) }
                 guard !Task.isCancelled, let self, let view else { return }
                 let folder = document.url?.deletingLastPathComponent()
-                let body = embedImages(in: Markdown.html(document.editor.text), folder: folder)
+                let body = Self.embedImages(in: Markdown.html(document.editor.text), folder: folder)
                 guard isSame, isLoaded else {
                     shown = (document.id, document.url)
                     isLoaded = false
@@ -67,8 +67,8 @@ struct MarkdownPreview: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { isLoaded = true }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard action.navigationType == .linkActivated, let url = action.request.url else { return .allow }
             let folder = shown?.url?.deletingLastPathComponent()
+            guard action.navigationType == .linkActivated, let url = action.request.url else { return Self.policy(for: action, folder: folder) }
             // A link to a heading on this page.
             if url.fragment != nil, url.scheme == "about" || url.standardizedFileURL.path == folder?.standardizedFileURL.path { return .allow }
             if url.isFileURL {
@@ -81,8 +81,16 @@ struct MarkdownPreview: NSViewRepresentable {
             return .cancel
         }
 
+        /// Without a click only Tern's own text may load. HTML can also ask for another page with a refresh tag or a form,
+        /// and that would replace the document with a website.
+        static func policy(for action: WKNavigationAction, folder: URL?) -> WKNavigationActionPolicy {
+            guard action.targetFrame?.isMainFrame != false, let url = action.request.url else { return .allow }
+            let isOwn = url.scheme == "about" || (url.isFileURL && url.standardizedFileURL.path == folder?.standardizedFileURL.path)
+            return isOwn ? .allow : .cancel
+        }
+
         /// A page loaded from text may not read files, so pictures beside the document travel inside the page.
-        private func embedImages(in html: String, folder: URL?) -> String {
+        static func embedImages(in html: String, folder: URL?) -> String {
             guard let folder, html.contains("<img") else { return html }
             return html.replacing(/(<img\b[^>]*?\bsrc=")([^"]+)"/) { match in
                 let source = String(match.2)
@@ -105,7 +113,7 @@ struct MarkdownPreview: NSViewRepresentable {
         }
 
         /// The editor's own colors, so the page and the code beside it belong together.
-        private static let style = """
+        static let style = """
         :root { color-scheme: light dark; --bg: #FDFDFC; --text: #1D2126; --dim: #6B7280; --line: #E9E9E6; --soft: #F4F5F4; --accent: #0F8B8D;
           --comment: #8A939E; --string: #1A7F4B; --number: #B35900; --keyword: #A0309C; --type: #0B7285; --function: #2358C5; --tag: #B42343; }
         @media (prefers-color-scheme: dark) { :root { --bg: #1A1B1E; --text: #E3E5E8; --dim: #9299A3; --line: #292B30; --soft: #212226; --accent: #5CC8C4;

@@ -54,6 +54,12 @@ None of these run the code in the opened folder; pressing Run does.
 
 Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
 
+## Unsaved changes
+
+Tern asks before unsaved changes are lost. While you type it also keeps them aside every few seconds, readable only by you, in
+`~/Library/Application Support/local.tern.editor/Drafts`. If Tern crashes or the Mac loses power, they are back as unsaved tabs
+at the next start; saving, or choosing Don’t Save, removes them. PDF marks are not kept this way.
+
 ## Windows
 
 Drag a tab out of its window, or a file out of the tree, and it opens in a window of its own, with all the same tools. ⌥⌘N does the same for the tab in front, and so does a right click. Drag a tab onto another window to move it there. A file is open in one window at a time. Closing a detached window closes its files, asking about unsaved changes first; these windows are not reopened the next time.
@@ -80,6 +86,20 @@ A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP
 - The status bar shows the size in pixels, the file size, and the color and position of the pixel under the pointer
 - See-through parts show a checkerboard; choose white or black instead from the status bar
 - Animated GIFs play, and a picture that changes on disk is shown again by itself
+
+## Notebooks
+
+A `.ipynb` file opens as cells: Markdown as a page, code in the editor's colors, and the saved output under it,
+tables and plots included.
+
+- Double-click a Markdown cell to edit it. ⇧↩ runs a cell and moves on, ⌘↩ runs it and stays, ⌘R runs them all, ⌘. stops
+- Add, move, delete and convert cells with the buttons above the notebook and on each cell; ⇧⌘B adds a code cell below
+- Cells run on a Jupyter kernel in the same environment a Python file there would use. uv adds `ipykernel` on top,
+  and downloads it the first time; the project's own dependencies stay as they are
+- Saving keeps everything Tern does not show, so the file stays at home in Jupyter and Colab
+
+Opening a notebook runs nothing, and scripts in its HTML output never run. Not there yet: completion and checks in
+cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`.
 
 ## PDF
 

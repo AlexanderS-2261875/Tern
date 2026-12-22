@@ -56,6 +56,8 @@ struct ContentView: View {
                     PDFToolbar(viewer: pdf)
                     Paint.border.frame(height: 1)
                     PaneHost(pane: pdf.pane, focus: pdf.pane.view)
+                } else if let notebook = model.active?.notebook {
+                    NotebookView(viewer: notebook).id(ObjectIdentifier(notebook))
                 } else if let document = model.active {
                     HStack(spacing: 0) {
                         PaneHost(pane: document.editor.pane).frame(maxWidth: .infinity)
@@ -74,7 +76,7 @@ struct ContentView: View {
                     ImageBar(viewer: viewer)
                 } else if let pdf = model.active?.pdf {
                     PDFBar(viewer: pdf)
-                } else if let document = model.active {
+                } else if let document = model.active, document.notebook == nil {
                     StatusBar(model: model, document: document)
                 }
             }
@@ -91,8 +93,8 @@ private struct TopBar: View {
         HStack(spacing: 8) {
             if model.documents.isEmpty { Spacer() } else { TabStrip(model: model) }
             if model.showsEnvironment { EnvironmentMenu(model: model) }
-            if model.runner.isRunning {
-                BarButton(title: "Stop", symbol: "stop.fill", isProminent: true) { model.runner.stop() }.help("Stop (⌘.)")
+            if model.isRunning {
+                BarButton(title: "Stop", symbol: "stop.fill", isProminent: true) { model.stop() }.help("Stop (⌘.)")
             } else {
                 BarButton(title: "Run", symbol: "play.fill", isProminent: model.canRun) { model.run() }
                     .disabled(!model.canRun)

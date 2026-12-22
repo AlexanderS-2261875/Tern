@@ -28,7 +28,7 @@ final class ImageViewer {
     var backdrop = Backdrop.checker { didSet { pane.backdropChanged() } }
 
     @ObservationIgnored private(set) lazy var pane = ImagePane(viewer: self)
-    @ObservationIgnored private var url: URL
+    @ObservationIgnored var url: URL
 
     init(url: URL) { self.url = url }
 

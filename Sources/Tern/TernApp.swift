@@ -52,6 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) { 
         workspace.stop()
+        // Everything unsaved was asked about, so nothing is left to bring back.
+        workspace.all.flatMap(\.allDocuments).forEach { $0.discardDraft() }
+        Drafts.finish()
     }
 }
 
@@ -126,7 +129,7 @@ private struct EditorCommands: Commands {
         }
         CommandMenu("Code") {
             Button("Go to Definition") { model.goToDefinition() }.keyboardShortcut("b").disabled(!isPython)
-            Button("Find Usages") { model.findUsages() }.keyboardShortcut("b", modifiers: [.command, .shift]).disabled(!isPython)
+            Button("Find Usages") { model.findUsages() }.keyboardShortcut(notebook == nil ? KeyboardShortcut("b", modifiers: [.command, .shift]) : nil).disabled(!isPython)
             Button("Go to Symbol…") { model.showSymbols() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(!isPython)
             Button("Go Back") { model.goBack() }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Divider()
@@ -146,16 +149,35 @@ private struct EditorCommands: Commands {
             Toggle("Dark Pages", isOn: Binding { Preferences.shared.pdfDark } set: { _ in model.active?.pdf?.toggleDark() })
                 .keyboardShortcut("i", modifiers: [.command, .option]).disabled(model.active?.pdf == nil)
         }
+        // Greyed out unless a notebook is in front. Return runs a cell from inside its text.
+        CommandMenu("Notebook") {
+            Group {
+                Button("Run Cell") { notebook?.run(notebook?.selected) }
+                Button("Run Cell and Move On") { notebook?.run(notebook?.selected, advance: true) }
+                Button("Run All Cells") { notebook?.runAll() }
+                Button("Restart Kernel") { notebook?.restart() }
+                Divider()
+                Button("New Code Cell Below") { notebook?.insertBelow(.code) }.keyboardShortcut(notebook == nil ? nil : KeyboardShortcut("b", modifiers: [.command, .shift]))
+                Button("New Markdown Cell Below") { notebook?.insertBelow(.markdown) }
+                Button("Delete Cell") { if let id = notebook?.selected { notebook?.delete(id) } }
+                Button("Undo Delete Cell") { notebook?.undoDelete() }.disabled(notebook?.deleted.isEmpty ?? true)
+                Button("Clear All Outputs") { notebook?.clearOutputs() }
+            }
+            .disabled(notebook == nil)
+        }
         CommandMenu("Run") {
-            Button("Run File") { model.run() }.keyboardShortcut("r").disabled(!model.canRun || model.runner.isRunning)
-            Button("Stop") { model.runner.stop() }.keyboardShortcut(".").disabled(!model.runner.isRunning)
+            Button("Run File") { model.run() }.keyboardShortcut("r").disabled(!model.canRun || model.isRunning)
+            Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(!model.isRunning)
             Divider()
             Button("Sync Project") { model.sync() }.disabled(model.runner.isRunning)
             Button("Add Package…") { model.prompt = .addPackage("") }.disabled(model.currentChoice == .none || model.runner.isRunning)
         }
     }
 
-    private var isPython: Bool { model.active?.language == .python }
+    private var notebook: NotebookViewer? { model.active?.notebook }
+
+    /// Not for notebooks: their cells have no language server yet.
+    private var isPython: Bool { model.active?.language == .python && notebook == nil }
 
     private func showAbout() {
         let centered = NSMutableParagraphStyle()

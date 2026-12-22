@@ -103,7 +103,7 @@ final class PDFViewer {
     @ObservationIgnored var onDirtyChange: (Bool) -> Void = { _ in }
     @ObservationIgnored private(set) lazy var pane = PDFPane(viewer: self)
     @ObservationIgnored let undoManager = UndoManager()
-    @ObservationIgnored private var url: URL
+    @ObservationIgnored var url: URL
     /// Steps away from what is on disk; undoing past a save counts below zero.
     @ObservationIgnored private var changes = 0
     @ObservationIgnored private var savedForms: [String] = []
