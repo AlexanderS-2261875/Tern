@@ -164,7 +164,7 @@ final class AppModel {
                 document.recover(draft)
             } else {
                 // Its file is gone, but the text need not be.
-                newDocument()
+                if draft.language == Document.graphKind { newGraph() } else { newDocument() }
                 active?.recover(draft)
             }
         }
@@ -285,6 +285,7 @@ final class AppModel {
         document.editor.assist.dismiss()
         python.detach(document)
         document.notebook?.shutDown()
+        document.graph?.stop()
         document.discardDraft()
     }
 
@@ -509,7 +510,7 @@ final class AppModel {
         for document in allDocuments {
             guard let path = document.url?.path, path == url.path || path.hasPrefix(url.path + "/") else { continue }
             document.moved(to: URL(filePath: destination.path + path.dropFirst(url.path.count)))
-            guard document.notebook == nil, document.pdf == nil, document.viewer == nil else { continue }
+            guard document.notebook == nil, document.graph == nil, document.pdf == nil, document.viewer == nil else { continue }
             let language = Language.detect(filename: document.name, content: document.editor.text)
             if language != document.language { setLanguage(language, for: document) }
         }
@@ -531,6 +532,12 @@ final class AppModel {
     }
 
     // MARK: Documents
+
+    func newGraph() {
+        let document = Document(graph: GraphViewer())
+        add(document)
+        activate(document)
+    }
 
     func newDocument() {
         let document = Document()
@@ -572,6 +579,7 @@ final class AppModel {
         updateChoice(document)
         scheduleCheck(document, delay: .zero)
         if let notebook = document.notebook { return notebook.focusSelected() }
+        if let graph = document.graph { return graph.focusFirst() }
         DispatchQueue.main.async {
             let view: NSView = document.viewer?.pane ?? document.pdf?.pane.view ?? document.editor.textView
             view.window?.makeFirstResponder(view)
@@ -620,7 +628,7 @@ final class AppModel {
         var destination = document.url
         if destination == nil || newLocation {
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = document.url?.lastPathComponent ?? "untitled.py"
+            panel.nameFieldStringValue = document.url?.lastPathComponent ?? (document.graph == nil ? "untitled.py" : "untitled.graph")
             panel.directoryURL = document.url?.deletingLastPathComponent() ?? folder
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let chosen = panel.url else { return false }
@@ -664,6 +672,9 @@ final class AppModel {
         }
         if let pdf = active?.pdf {
             return delta.map { $0 > 0 ? pdf.zoomIn() : pdf.zoomOut() } ?? pdf.fit()
+        }
+        if let graph = active?.graph {
+            return delta.map { graph.zoom($0 > 0 ? 1.5 : 1 / 1.5) } ?? graph.reset()
         }
         preferences.fontSize = delta.map { min(32, max(9, preferences.fontSize + $0)) } ?? 13
         active?.editor.setFontSize(preferences.fontSize)
@@ -867,7 +878,7 @@ final class AppModel {
     func scheduleCheck(_ document: Document, delay: Duration = .milliseconds(450)) {
         checks[document.id]?.cancel()
         // Cells are not checked yet.
-        guard document.notebook == nil else { return }
+        guard document.notebook == nil, document.graph == nil else { return }
         checks[document.id] = Task { [weak self, weak document] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             // A half-typed name is not a mistake yet.
@@ -1184,7 +1195,7 @@ final class AppModel {
     func searchProject(_ query: String) async -> [PaletteItem] {
         guard let folder, query.count >= 2 else { return [] }
         var open: [String: String] = [:]
-        for document in (workspace?.others.flatMap(\.allDocuments) ?? []) + allDocuments { if let url = document.url { open[url.path] = document.notebook?.text ?? document.editor.text } }
+        for document in (workspace?.others.flatMap(\.allDocuments) ?? []) + allDocuments { if let url = document.url { open[url.path] = document.content } }
         let found = await Self.search(for: query, under: folder, open: open)
         return found.map { path, match in
             PaletteItem(id: "\(path):\(match.line)", title: match.text, subtitle: "\(path):\(match.line)", icon: .symbol(.word), search: match.text,

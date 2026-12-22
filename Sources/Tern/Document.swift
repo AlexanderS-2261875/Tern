@@ -51,7 +51,12 @@ final class Document: Identifiable {
     /// Set for a Jupyter notebook, which is shown as cells.
     @ObservationIgnored private(set) var notebook: NotebookViewer?
 
-    var name: String { url?.lastPathComponent ?? "Untitled" }
+    /// Set for a graph, which is shown as formulas and their curves.
+    @ObservationIgnored private(set) var graph: GraphViewer?
+    /// What a graph calls itself in a draft, where other files name their language.
+    static let graphKind = "graph"
+
+    var name: String { url?.lastPathComponent ?? (graph == nil ? "Untitled" : "Untitled Graph") }
 
     /// Unsaved files need a name too, so the server can tell them apart.
     var serverURI: String {
@@ -61,6 +66,21 @@ final class Document: Identifiable {
     init() {
         savedText = ""
         language = .python
+    }
+
+    /// A new graph, not in a file yet.
+    init(graph: GraphViewer) {
+        savedText = ""
+        language = .plain
+        show(graph)
+    }
+
+    private func show(_ graph: GraphViewer) {
+        graph.onDirtyChange = { [weak self] dirty in
+            if self?.isDirty != dirty { self?.isDirty = dirty }
+            self?.keepDraft()
+        }
+        self.graph = graph
     }
 
     init(contentsOf url: URL) throws {
@@ -99,6 +119,12 @@ final class Document: Identifiable {
             // The environment and Run belong to its Python cells.
             language = .python
         }
+        // Another program's .graph file may be anything; one this long was not made here.
+        if url.pathExtension.lowercased() == "graph", savedText.utf8.count < 50_000 {
+            show(GraphViewer(text: savedText))
+            savedText = ""
+            language = .plain
+        }
     }
 
     private func read(_ url: URL) throws -> String {
@@ -132,7 +158,7 @@ final class Document: Identifiable {
             diskDate = Self.modificationDate(of: destination)
             return
         }
-        let text = notebook?.text ?? editor.text
+        let text = content
         let output = usesCRLF ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
         // Text typed into a Latin-1 file may no longer fit in it.
         if !output.canBeConverted(to: encoding) { encoding = .utf8 }
@@ -145,6 +171,12 @@ final class Document: Identifiable {
             notebook.url = destination
             diskDate = Self.modificationDate(of: destination)
             notebook.markSaved()
+            return
+        }
+        if let graph {
+            url = destination
+            diskDate = Self.modificationDate(of: destination)
+            graph.markSaved()
             return
         }
         if url != destination {
@@ -160,6 +192,9 @@ final class Document: Identifiable {
         isDirty = false
         editor.markSaved()
     }
+
+    /// The text of the file as it is now, whichever way it is shown.
+    var content: String { notebook?.text ?? graph?.text ?? editor.text }
 
     func updateDirty(_ text: String) {
         // A literal comparison: Swift's == would treat differently composed accents as equal.
@@ -191,6 +226,7 @@ final class Document: Identifiable {
             if !notebook.load(text) { diskDate = known }
             return
         }
+        if let graph { return graph.load(text) }
         savedText = text
         editor.replaceAll(with: text)
     }
@@ -213,8 +249,8 @@ final class Document: Identifiable {
             guard !Task.isCancelled, let self else { return }
             draft = nil
             guard isDirty else { return }
-            Drafts.save(Draft(id: draftID, path: url?.path, project: projectPath, language: language.rawValue,
-                              text: notebook?.text ?? editor.text, diskDate: diskDate))
+            Drafts.save(Draft(id: draftID, path: url?.path, project: projectPath, language: graph == nil ? language.rawValue : Self.graphKind,
+                              text: content, diskDate: diskDate))
         }
     }
 
@@ -232,6 +268,8 @@ final class Document: Identifiable {
         if url != nil { diskDate = found.diskDate }
         if let notebook {
             notebook.load(found.text, isSaved: false)
+        } else if let graph {
+            graph.load(found.text, isSaved: false)
         } else {
             if url == nil, let language = Language(rawValue: found.language), language != self.language {
                 self.language = language

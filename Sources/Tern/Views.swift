@@ -58,6 +58,8 @@ struct ContentView: View {
                     PaneHost(pane: pdf.pane, focus: pdf.pane.view)
                 } else if let notebook = model.active?.notebook {
                     NotebookView(viewer: notebook).id(ObjectIdentifier(notebook))
+                } else if let graph = model.active?.graph {
+                    GraphView(viewer: graph).id(ObjectIdentifier(graph))
                 } else if let document = model.active {
                     HStack(spacing: 0) {
                         PaneHost(pane: document.editor.pane).frame(maxWidth: .infinity)
@@ -76,6 +78,8 @@ struct ContentView: View {
                     ImageBar(viewer: viewer)
                 } else if let pdf = model.active?.pdf {
                     PDFBar(viewer: pdf)
+                } else if let graph = model.active?.graph {
+                    GraphBar(viewer: graph).id(ObjectIdentifier(graph))
                 } else if let document = model.active, document.notebook == nil {
                     StatusBar(model: model, document: document)
                 }
@@ -1240,6 +1244,7 @@ private struct Welcome: View {
                 VStack(spacing: 2) {
                     shortcut("Open file by name", "⌘P") { model.palette = .files }
                     shortcut("New file", "⌘N") { model.newDocument() }
+                    shortcut("New graph", "⌥⌘G") { model.newGraph() }
                     shortcut("Open another folder", "⌘O") { model.openPanel() }
                 }
             }

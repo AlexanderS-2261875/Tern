@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=notebook, windows or safety runs one part.
+/// TERN_ONLY=notebook, graph, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -14,6 +14,8 @@ enum SmokeTest {
         Task {
             if variables["TERN_ONLY"] == "notebook" {
                 await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "graph" {
+                await runGraph(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "safety" {
                 await runSafety(model, demo: URL(filePath: demo))
             } else if variables["TERN_ONLY"] == "windows" {
@@ -152,6 +154,97 @@ enum SmokeTest {
         await pause(2000)
         check("HTML cannot leave the page by itself", page.view.url?.host() == nil, page.view.url as Any)
         Drafts.finish()
+    }
+
+    /// Types formulas into a graph the way a person would.
+    private static func runGraph(_ model: AppModel, demo: URL, shots: URL) async {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        await pause(1000)
+        model.open(demo)
+        model.newGraph()
+        await pause(700)
+        guard let document = model.active, let graph = document.graph else { return check("a new graph opens", false) }
+        func editor() -> NSTextView? { NSApp.windows.first(where: \.isVisible)?.firstResponder as? NSTextView }
+        func type(_ text: String) async {
+            for letter in text { editor()?.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            await pause(250)
+        }
+        func press(_ command: Selector) async {
+            editor()?.doCommand(by: command)
+            await pause(300)
+        }
+        let enter = #selector(NSResponder.insertNewline(_:))
+        check("a new graph is ready to type in", editor() != nil)
+        await shot("graph-1-empty", shots)
+        await type("y = x**2/4 for x in range(-4, 5)")
+        check("typing reaches the line", graph.lines[0].text == "y = x**2/4 for x in range(-4, 5)", graph.lines[0].text)
+        check("a range draws its nine values", graph.drawings.first?.drawing.dots.count == 9, graph.drawings.count)
+        await press(enter)
+        guard graph.lines.count == 2, graph.focused == graph.lines[1].id, editor() != nil else { return check("Return starts the next line", false) }
+        check("Return starts the next line", true)
+        await type("y = 5gau")
+        check("completion finds a formula by its meaning", graph.suggestions.first?.name == "normal", graph.suggestions.map(\.name))
+        await shot("graph-2-completing", shots)
+        await press(enter)
+        check("accepting fills it in", graph.lines[1].text == "y = 5normal(x, mu, sigma)", graph.lines[1].text)
+        check("and adds its sliders", graph.lines.dropFirst(2).map(\.text) == ["mu = 0", "sigma = 1"], graph.lines.map(\.text))
+        check("the field shows it", editor()?.string == graph.lines[1].text, editor()?.string ?? "no editor")
+        await shot("graph-3-accepted", shots)
+        await press(enter)
+        await type("y = k*sin(x) - 3")
+        let id = graph.lines[2].id
+        check("an unknown name offers a slider", graph.results[id]?.error?.missing == ["k"])
+        graph.define(["k"], after: id)
+        await pause(300)
+        check("and works once it is there", graph.results[id]?.error == nil && graph.drawings.count == 3, graph.lines.map(\.text))
+        let slider = graph.lines[3].id
+        graph.beginSliding()
+        graph.setNumber(2.5, of: slider)
+        check("a slider changes its line", graph.lines[3].text == "k = 2.5", graph.lines[3].text)
+        await press(#selector(NSResponder.cancelOperation(_:)))
+        graph.takeKeyboard()
+        await pause(200)
+        // The window may be behind others here, so this asks it directly.
+        let window = NSApp.windows.first(where: \.isVisible)
+        func send(_ name: String) { _ = window?.firstResponder?.tryToPerform(Selector((name)), with: nil) }
+        let edit = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first { $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == .command }
+        check("the menu's Undo reaches the graph", edit?.action == Selector(("undo:")) && edit?.target == nil, "\(String(describing: edit?.action))")
+        check("the plane has the keyboard", window?.firstResponder is GraphCanvas.Plane)
+        send("undo:")
+        check("undo takes the slider back", graph.lines[3].text == "k = 1", graph.lines[3].text)
+        send("redo:")
+        for text in ["(x + 6)**2 + (y - 6)**2 <= 4", "integral(exp(-t**2), t, 0, x) + sum(1/n**2 for n in range(1, 10))", "f(x) = sqrt(x) if x > 0 else -x/2", "diff(f(x), x)", "1/3 + 2**5"] { graph.insert(text: text) }
+        await pause(600)
+        check("everything can be read", graph.lines.allSatisfy { graph.results[$0.id]?.error == nil }, graph.results.values.compactMap(\.error?.message))
+        graph.focused = nil
+        await pause(300)
+        func plane(_ view: NSView?) -> GraphCanvas.Plane? { view.flatMap { ($0 as? GraphCanvas.Plane) ?? $0.subviews.lazy.compactMap(plane).first } }
+        let canvas = plane(NSApp.windows.first(where: \.isVisible)?.contentView)
+        if let canvas {
+            canvas.probe(at: CGPoint(x: canvas.bounds.midX + 4, y: canvas.bounds.midY + 4))
+            check("the pointer finds a point", graph.probe != nil)
+        }
+        await shot("graph-4-many", shots)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await shot("graph-5-dark", shots)
+        graph.probe = nil
+        check("an axis takes a Python range", graph.setAxis(isX: true, "range(-2*pi, 2*pi)") && abs(graph.x.upperBound - 2 * .pi) < 1e-6, graph.x)
+        graph.fit()
+        await pause(400)
+        await shot("graph-6-fit", shots)
+        let url = demo.appending(path: "demo.graph")
+        try? document.write(to: url)
+        check("saves", !document.isDirty && document.name == "demo.graph")
+        let again = try? Document(contentsOf: url)
+        check("and opens the same", again?.graph?.lines.map(\.text) == graph.lines.map(\.text) && again?.isDirty == false)
+        let started = Date()
+        for _ in 0..<60 {
+            graph.pan(5, 2)
+            await pause(1)
+        }
+        await pause(100)
+        print("     60 moves took \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        model.close(document)
     }
 
     /// Runs cells on a real kernel. TERN_NOTEBOOK names a notebook to take a picture of as well.

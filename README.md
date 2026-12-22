@@ -101,6 +101,31 @@ tables and plots included.
 Opening a notebook runs nothing, and scripts in its HTML output never run. Not there yet: completion and checks in
 cells, ⌘F inside a notebook, LaTeX formulas, interactive widgets and `input()`.
 
+## Graphs
+
+⌥⌘G opens a grapher. Type a formula per line; each one shows typeset as you type, and as a curve beside it. It saves as a
+`.graph` file, which is plain text.
+
+| Type | And get |
+| --- | --- |
+| `y = sin(x)/x`, or just `sin(x)/x` | a curve; `x = y**2` gives one on its side |
+| `y = x**2 for x in range(-5, 6)` | exactly the points Python would compute; steps can be fractions |
+| `x = linspace(0, 10, 50)` | the same x values for every curve in the graph |
+| `a = 2` | a slider; its own range is written beside it |
+| `y = a*x for a in range(1, 6)`, or a line `a = range(1, 6)` | a curve for each value |
+| `f(x) = x**2 + 1` | a function the other lines can use |
+| `x**2 + y**2 = 9`, `y < x and y > 0` | equations and areas |
+| `(cos(t), sin(t))`, `r = 2*cos(3*theta)`, `(1, 2)`, `[(0, 0), (1, 3)]` | parametric and polar curves, points |
+| `x if x > 0 else -x` | pieces |
+| `diff(sin(x), x)`, `integral(t**2, t, 0, x)`, `sum(1/n for n in range(1, 10))` | derivatives, integrals and sums |
+| `2**10 / 3` | the answer |
+
+- Completion offers functions and ready-made formulas by name or meaning: “gau” finds the normal distribution, “fourier” the
+  square wave. The list shows each formula typeset, and accepting one adds sliders for its parameters
+- `for t in (0, 12*pi)` sets where a curve starts and ends without picking out values
+- Drag or scroll to move, pinch or ⌘-scroll to zoom, ⌘+ and ⌘− too, ⌘0 to go back. The axes are ranges in the status bar; type others there
+- Point at a curve to read its values. Right-click a formula to copy it as LaTeX, or the plane to copy a picture
+
 ## PDF
 
 A PDF opens as pages with the tools above them, much like Preview.
@@ -135,7 +160,7 @@ are checked as XML and JSON.
 
 ## Code
 
-- `Sources/TernCore`: highlighting, checks, uv discovery and editing rules. No UI, fully testable.
+- `Sources/TernCore`: highlighting, checks, uv discovery, editing rules and the maths of graphs. No UI, fully testable.
 - `Sources/Tern`: the app. `AppModel` holds the state, `EditorController` runs one text view, `Assist` shows
   completion and hints, `LanguageServer` talks to ty.
 - `Sources/Tern/SmokeTest.swift`: debug builds only; drives the real app and saves screenshots.

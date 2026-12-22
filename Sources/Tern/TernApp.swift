@@ -69,6 +69,7 @@ private struct EditorCommands: Commands {
         }
         CommandGroup(replacing: .newItem) {
             Button("New File") { model.newDocument() }.keyboardShortcut("n")
+            Button("New Graph") { model.newGraph() }.keyboardShortcut("g", modifiers: [.command, .option])
             Button("Open…") { model.openPanel() }.keyboardShortcut("o")
             Button("Open by Name…") { model.palette = .files }.keyboardShortcut("p").disabled(model.folder == nil)
             Button("Move Tab to New Window") { model.active.map { workspace.moveToNewWindow($0) } }
