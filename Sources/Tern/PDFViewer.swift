@@ -189,7 +189,8 @@ final class PDFViewer {
             let bounds = lines.dropFirst().reduce(lines[0]) { $0.union($1) }
             let type: PDFAnnotationSubtype = kind == .highlight ? .highlight : kind == .underline ? .underline : .strikeOut
             let annotation = PDFAnnotation(bounds: bounds, forType: type, withProperties: nil)
-            annotation.color = kind == .highlight ? color.withAlphaComponent(0.5) : color
+            // Opaque: a PDF does not keep the alpha, so a lighter color would darken once reopened. PDFKit lets the text show through.
+            annotation.color = color
             // Corners of each line, from the annotation's own origin: top left, top right, bottom left, bottom right.
             annotation.quadrilateralPoints = lines.flatMap { line in
                 let r = line.offsetBy(dx: -bounds.minX, dy: -bounds.minY)

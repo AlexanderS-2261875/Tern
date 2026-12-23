@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, graph, completion, moves, windows or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -14,6 +14,8 @@ enum SmokeTest {
         Task {
             if variables["TERN_ONLY"] == "notebook" {
                 await runNotebook(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "pdf" {
+                await runPDF(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "readme" {
                 await runReadme(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "moves" {
@@ -697,8 +699,14 @@ enum SmokeTest {
         await drag(point(after.minX + 2, after.midY), point(after.minX + 2, after.midY))
         check("the eraser removes a mark", !types().contains("Square"), types())
 
+        func highlight(_ page: PDFPage?) -> [CGFloat] {
+            guard let color = page?.annotations.first(where: { $0.type == "Highlight" })?.color.usingColorSpace(.deviceRGB) else { return [] }
+            return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent].map { ($0 * 100).rounded() }
+        }
+        let fresh = highlight(first)
         check("saves", model.save(document) && !document.isDirty)
         let saved = PDFDocument(url: url)?.page(at: 0)
+        check("a highlight looks the same once reopened", !fresh.isEmpty && highlight(saved) == fresh, "\(fresh) \(highlight(saved))")
         // What another reader makes of the saved page.
         if let picture = saved?.thumbnail(of: NSSize(width: 1190, height: 1684), for: .cropBox).tiffRepresentation, let bitmap = NSBitmapImageRep(data: picture) {
             try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-saved.png"))
