@@ -73,6 +73,12 @@ at the next start; saving, or choosing Don’t Save, removes them. PDF marks are
 
 Drag a tab out of its window, or a file out of the tree, and it opens in a window of its own, with all the same tools. ⌥⌘N does the same for the tab in front, and so does a right click. Drag a tab onto another window to move it there. A file is open in one window at a time. Closing a detached window closes its files, asking about unsaved changes first; these windows are not reopened the next time.
 
+## Sharing
+
+The share button at the top right sends the file in front to another device or app. ⌥⌘A goes straight to AirDrop, handy
+for reading a PDF on an iPad. Both are also in the File menu, and in the right-click menu of a tab or a file in the tree.
+Unsaved changes and PDF marks are sent along in a copy; your own file is not saved or changed.
+
 ## Plugins
 
 Small panels for the tools that live beside the code. Each one asks the tool's own command line program how things stand and offers the everyday actions; nothing is sent anywhere by Tern itself.

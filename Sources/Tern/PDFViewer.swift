@@ -148,12 +148,17 @@ final class PDFViewer {
     func write(to destination: URL) throws {
         pane.finishTyping()
         // Built in memory first: PDFKit reads pages from the file it would be overwriting.
-        guard let data = pdf?.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
-        try data.write(to: destination.resolvingSymlinksInPath(), options: .atomic)
+        try data().write(to: destination.resolvingSymlinksInPath(), options: .atomic)
         url = destination
         changes = 0
         savedForms = formValues()
         reportDirty()
+    }
+
+    /// The PDF with its marks, as saving would write it.
+    func data() throws -> Data {
+        guard let data = pdf?.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+        return data
     }
 
     // MARK: Tools

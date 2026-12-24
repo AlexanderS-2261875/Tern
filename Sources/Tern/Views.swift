@@ -108,6 +108,11 @@ private struct TopBar: View {
                 BarButton(title: "Preview", symbol: "rectangle.righthalf.inset.filled", isOn: model.active?.showsPreview == true) { model.togglePreview() }
                     .help("Show or hide the Markdown preview (⇧⌘M)")
             }
+            if let document = model.active {
+                BarButton(title: "Share", symbol: "square.and.arrow.up") { model.share(document, under: model.shareAnchor) }
+                    .background(ShareAnchor(model: model))
+                    .help("Share this file, or send it with AirDrop (⌥⌘A)")
+            }
             BarButton(title: "Panel", symbol: "rectangle.bottomthird.inset.filled", isOn: model.panel != nil) {
                 if model.panel == nil { model.panel = .output } else { model.hidePanel() }
             }
@@ -344,6 +349,9 @@ private struct Sidebar: View {
         let parent = row.isFolder ? row.url : row.url.deletingLastPathComponent()
         if !row.isFolder {
             Button("Open in New Window") { model.workspace?.openInNewWindow(row.url, from: model) }
+            Divider()
+            Button("Share…") { model.share(row.url) }
+            Button("AirDrop…") { model.airDrop(row.url) }
             Divider()
         }
         Button("New File…") { model.prompt = .newFile(parent) }
@@ -619,6 +627,9 @@ private struct TabStrip: View {
                         .modifier(TearOff(title: document.name) { model.workspace?.drop(document, from: model, at: $0) })
                         .contextMenu {
                             Button("Move to New Window") { model.workspace?.moveToNewWindow(document) }
+                            Divider()
+                            Button("Share…") { model.share(document) }
+                            Button("AirDrop…") { model.airDrop(document) }
                         }
                         .id(document.id)
                     }

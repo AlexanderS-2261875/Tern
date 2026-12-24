@@ -94,6 +94,9 @@ enum SmokeTest {
         let viewer = model.active!.notebook!
         viewer.editor(for: viewer.cells[0]).textView.insertText("y = 2\n", replacementRange: NSRange(location: 0, length: 0))
         await pause(2800)
+        let unsaved = try? model.fileToShare(note)
+        check("sharing from the tree sends unsaved text", unsaved != note && unsaved.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == "kept\ntyped", unsaved as Any)
+        check("a new file can be shared", (try? Document().fileToShare())?.lastPathComponent == "Untitled.py")
         let kept = Drafts.all()
         check("unsaved text and cells are kept aside", kept.count == 2, kept.map(\.path))
         write(note, "changed elsewhere\n")
@@ -704,9 +707,19 @@ enum SmokeTest {
             return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent].map { ($0 * 100).rounded() }
         }
         let fresh = highlight(first)
+        let onDisk = try? Data(contentsOf: url)
+        let copy = try? document.fileToShare()
+        let sent = copy.flatMap { PDFDocument(url: $0) }?.page(at: 0)
+        check("sharing sends unsaved marks along", copy != url && copy?.lastPathComponent == "paper.pdf" && highlight(sent) == fresh, copy as Any)
+        check("and saves nothing", document.isDirty && document.url == url.standardizedFileURL && (try? Data(contentsOf: url)) == onDisk)
         check("saves", model.save(document) && !document.isDirty)
         let saved = PDFDocument(url: url)?.page(at: 0)
         check("a highlight looks the same once reopened", !fresh.isEmpty && highlight(saved) == fresh, "\(fresh) \(highlight(saved))")
+        check("a saved file is shared itself", (try? document.fileToShare()) == url.resolvingSymlinksInPath())
+        check("AirDrop takes it", NSSharingService(named: .sendViaAirDrop)?.canPerform(withItems: [url]) == true)
+        model.share(document, under: model.shareAnchor)
+        await pause(900)
+        check("the Share button is in the window", model.shareAnchor?.window === model.window && model.window != nil)
         // What another reader makes of the saved page.
         if let picture = saved?.thumbnail(of: NSSize(width: 1190, height: 1684), for: .cropBox).tiffRepresentation, let bitmap = NSBitmapImageRep(data: picture) {
             try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "13-pdf-saved.png"))

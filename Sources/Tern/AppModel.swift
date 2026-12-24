@@ -107,6 +107,8 @@ final class AppModel {
     let isMain: Bool
     @ObservationIgnored weak var workspace: Workspace?
     @ObservationIgnored weak var window: NSWindow?
+    /// The Share button, for the share menu to open under.
+    @ObservationIgnored weak var shareAnchor: NSView?
     /// Where a new window should appear.
     @ObservationIgnored var spot: NSPoint?
     @ObservationIgnored var sidebarWidth: CGFloat = 0
@@ -681,7 +683,7 @@ final class AppModel {
         active?.notebook?.setFontSize(preferences.fontSize)
     }
 
-    private func alert(_ title: String, _ detail: String) {
+    func alert(_ title: String, _ detail: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail

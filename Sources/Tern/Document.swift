@@ -159,11 +159,8 @@ final class Document: Identifiable {
             return
         }
         let text = content
-        let output = usesCRLF ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
-        // Text typed into a Latin-1 file may no longer fit in it.
-        if !output.canBeConverted(to: encoding) { encoding = .utf8 }
-        guard var data = output.data(using: encoding) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
-        if hasBOM { data = Data([0xEF, 0xBB, 0xBF]) + data }
+        let data: Data
+        (data, encoding) = try encoded(text)
         // Write through a symlink instead of replacing it.
         try TextFile.write(data, to: destination.resolvingSymlinksInPath())
         if let notebook {
@@ -192,6 +189,17 @@ final class Document: Identifiable {
         isDirty = false
         editor.markSaved()
     }
+
+    private func encoded(_ text: String) throws -> (Data, String.Encoding) {
+        let output = usesCRLF ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
+        // Text typed into a Latin-1 file may no longer fit in it.
+        let encoding = output.canBeConverted(to: encoding) ? encoding : .utf8
+        guard let data = output.data(using: encoding) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+        return (hasBOM ? Data([0xEF, 0xBB, 0xBF]) + data : data, encoding)
+    }
+
+    /// What saving would write now, without saving.
+    func currentData() throws -> Data { try pdf?.data() ?? encoded(content).0 }
 
     /// The text of the file as it is now, whichever way it is shown.
     var content: String { notebook?.text ?? graph?.text ?? editor.text }

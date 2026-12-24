@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Writing to a program that already quit must not take the editor down.
         signal(SIGPIPE, SIG_IGN)
         NSWindow.allowsAutomaticWindowTabbing = false
+        Sharing.removeCopies()
         model.restore()
     }
 
@@ -81,7 +82,11 @@ private struct EditorCommands: Commands {
             Button("Save As…") { model.active.map { _ = model.save($0, as: true) } }
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(model.active == nil)
         }
-        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .printItem) {
+            Button("Share…") { model.active.map { model.share($0, under: model.shareAnchor) } }.disabled(model.active == nil)
+            Button("AirDrop…") { model.active.map { model.airDrop($0) } }
+                .keyboardShortcut("a", modifiers: [.command, .option]).disabled(model.active == nil)
+        }
         CommandGroup(after: .pasteboard) {
             Divider()
             Button("Find…") {
