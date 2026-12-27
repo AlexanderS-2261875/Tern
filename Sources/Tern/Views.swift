@@ -613,32 +613,122 @@ private struct FileIcon: View {
 
 private struct TabStrip: View {
     let model: AppModel
+    @State private var places = Places()
+
+    /// Where everything in the row is, for a dragged tab to land on. Not observed: nothing is drawn from it.
+    private final class Places {
+        var row = CGRect.zero
+        var items: [UUID: CGRect] = [:]
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
-                    ForEach(model.documents) { document in
-                        Tab(document: document, isActive: document === model.active) {
-                            model.activate(document)
-                        } close: {
-                            model.close(document)
+                    ForEach(model.tabItems) { item in
+                        Group {
+                            switch item {
+                            case .label(let group, let count): GroupLabel(model: model, group: group, count: count)
+                            case .tab(let document, let group): tab(document, in: group)
+                            }
                         }
-                        .modifier(TearOff(title: document.name) { model.workspace?.drop(document, from: model, at: $0) })
-                        .contextMenu {
-                            Button("Move to New Window") { model.workspace?.moveToNewWindow(document) }
-                            Divider()
-                            Button("Share…") { model.share(document) }
-                            Button("AirDrop…") { model.airDrop(document) }
-                        }
-                        .id(document.id)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { places.items[item.id] = $0 }
+                        .id(item.id)
                     }
                 }
             }
             .scrollIndicators(.never)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { places.row = $0 }
             .onChange(of: model.active?.id) { _, id in if let id { proxy.scrollTo(id) } }
         }
         .frame(height: 28)
+    }
+
+    private func tab(_ document: Document, in group: TabGroup?) -> some View {
+        Tab(document: document, isActive: document === model.active) {
+            model.activate(document)
+        } close: {
+            model.close(document)
+        }
+        .modifier(GroupLine(color: group?.color))
+        .modifier(TearOff(title: document.name) { point, place in
+            model.workspace?.drop(document, from: model, at: point) { land(document, at: place) }
+        })
+        .contextMenu {
+            TabGroupMenu(model: model, document: document)
+            Divider()
+            Button("Move to New Window") { model.workspace?.moveToNewWindow(document) }
+            Divider()
+            Button("Share…") { model.share(document) }
+            Button("AirDrop…") { model.airDrop(document) }
+        }
+    }
+
+    /// A tab let go on a group joins it; anywhere else in the row it leaves its own.
+    private func land(_ document: Document, at place: CGPoint) {
+        // Only sideways counts: a hand rarely stays exactly on the row.
+        guard places.row.minX...places.row.maxX ~= place.x else { return }
+        let target = model.tabItems.first { item in places.items[item.id].map { $0.minX - 1...$0.maxX + 1 ~= place.x } ?? false }
+        let group: TabGroup? = switch target {
+        case .label(let group, _): group
+        case .tab(let other, let group): other === document ? model.group(of: document) : group
+        case nil: nil
+        }
+        if group?.id != model.group(of: document)?.id { model.move(document, to: group) }
+    }
+
+    /// The colored line under everything that belongs to a group.
+    private struct GroupLine: ViewModifier {
+        let color: TabGroup.Color?
+
+        func body(content: Content) -> some View {
+            content.overlay(alignment: .bottom) {
+                // Reaches over the gap to the next tab, so the line runs on.
+                if let color { color.paint.frame(height: 2).padding(.horizontal, -1).allowsHitTesting(false) }
+            }
+        }
+    }
+
+    /// The name of a group in front of its tabs. A click folds them away or brings them back.
+    private struct GroupLabel: View {
+        let model: AppModel
+        let group: TabGroup
+        let count: Int
+        @State private var isHovered = false
+
+        var body: some View {
+            Button { model.update(group) { $0.isCollapsed.toggle() } } label: {
+                HStack(spacing: 5) {
+                    Text(group.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.tail).frame(maxWidth: 160)
+                    if group.isCollapsed { Text("\(count)").font(.system(size: 11).monospacedDigit()).opacity(0.75) }
+                }
+                .fixedSize()
+                .foregroundStyle(group.color.paint)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(group.color.paint.opacity(isHovered ? 0.24 : 0.15), in: .rect(cornerRadius: 6))
+                .padding(.horizontal, 2)
+                .frame(height: 28)
+                .contentShape(.rect)
+            }
+            .buttonStyle(PressStyle())
+            .modifier(GroupLine(color: group.isCollapsed ? nil : group.color))
+            .onHover { isHovered = $0 }
+            .animation(.hover, value: isHovered)
+            .contextMenu {
+                Button(group.isCollapsed ? "Expand" : "Collapse") { model.update(group) { $0.isCollapsed.toggle() } }
+                Button("Rename…") { model.prompt = .renameGroup(group) }
+                Picker("Color", selection: Binding { group.color } set: { color in model.update(group) { $0.color = color } }) {
+                    ForEach(TabGroup.Color.allCases, id: \.self) { Text($0.rawValue.capitalized) }
+                }
+                Divider()
+                Button("Ungroup") { model.ungroup(group) }
+                Button("Close Group") { model.close(group) }
+            }
+            .help(group.isCollapsed ? "Show the \(count) tabs of \(group.name)" : "Fold \(group.name) away")
+            .accessibilityLabel("Group \(group.name), \(count) tabs")
+            .accessibilityValue(group.isCollapsed ? "Collapsed" : "Expanded")
+        }
     }
 
     private struct Tab: View {
@@ -693,6 +783,38 @@ private struct TabStrip: View {
             .animation(.hover, value: document.isDirty)
             .help(document.url?.path ?? "Not saved yet")
         }
+    }
+}
+
+/// Puts a tab in a group or takes it out, from its right-click menu and the menu bar.
+struct TabGroupMenu: View {
+    let model: AppModel
+    let document: Document
+
+    var body: some View {
+        let current = model.group(of: document)
+        let others = model.groups.filter { $0.id != current?.id }
+        Button("New Group with Tab…") { model.prompt = .newGroup(document) }
+        if !others.isEmpty {
+            Menu("Add to Group") {
+                ForEach(others) { group in Button(group.name) { model.move(document, to: group) } }
+            }
+        }
+        if current != nil { Button("Remove from Group") { model.move(document, to: nil) } }
+    }
+}
+
+extension TabGroup.Color {
+    var paint: Color {
+        let index = switch self {
+        case .red: 1
+        case .green: 2
+        case .amber: 3
+        case .blue: 4
+        case .purple: 5
+        case .teal: 6
+        }
+        return Color(nsColor: Theme.terminal[index])
     }
 }
 
@@ -1166,6 +1288,7 @@ private struct PromptView: View {
         let initial = switch prompt {
         case .rename(let url): url.lastPathComponent
         case .addPackage(let name), .renameSymbol(let name): name
+        case .renameGroup(let group): group.name
         default: ""
         }
         _text = State(initialValue: initial)
@@ -1226,6 +1349,7 @@ private struct PromptView: View {
         case .renameSymbol: "character.cursor.ibeam"
         case .goToLine: "arrow.right.to.line"
         case .addPackage: "shippingbox"
+        case .newGroup, .renameGroup: "rectangle.stack"
         }
     }
 
@@ -1236,6 +1360,8 @@ private struct PromptView: View {
         case .rename(let url): "Rename \(url.lastPathComponent)"
         case .renameSymbol(let name): "Rename “\(name)” everywhere"
         case .goToLine: "Go to line"
+        case .newGroup(let document): "New tab group with \(document.name)"
+        case .renameGroup(let group): "Rename the group “\(group.name)”"
         case .addPackage: "uv will download and install this from PyPI. Check the name before adding it."
         }
     }
@@ -1250,8 +1376,8 @@ private struct PromptView: View {
 
     private var action: String {
         switch prompt {
-        case .newFile, .newFolder: "Create"
-        case .rename, .renameSymbol: "Rename"
+        case .newFile, .newFolder, .newGroup: "Create"
+        case .rename, .renameSymbol, .renameGroup: "Rename"
         case .addPackage: "Add"
         case .goToLine: "Go"
         }

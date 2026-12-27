@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TernCore
 
 @Observable
 final class Preferences {
@@ -16,6 +17,13 @@ final class Preferences {
     struct Session: Codable {
         var files: [String] = []
         var active: String?
+        /// Missing in what versions before 1.7 stored.
+        var groups: [Group]?
+
+        struct Group: Codable {
+            var group: TabGroup
+            var files: [String]
+        }
     }
 
     /// Folder paths of the open projects, in order.

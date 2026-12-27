@@ -6,7 +6,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -26,6 +26,8 @@ enum SmokeTest {
                 await runGraph(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "safety" {
                 await runSafety(model, demo: URL(filePath: demo))
+            } else if variables["TERN_ONLY"] == "groups" {
+                await runGroups(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "windows" {
                 await runWindows(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else {
@@ -1014,6 +1016,92 @@ enum SmokeTest {
         await pause(700)
         if let document = workspace.others.last?.active { works(document, in: workspace.others.last, "a file dragged from the tree shows and takes typing") } else { check("a file dragged from the tree opens", false) }
         workspace.all.forEach { $0.discardAll() }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private static func runGroups(_ model: AppModel, demo: URL, shots: URL) async {
+        let folder = demo.appending(path: "groups")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = ["graphs.md", "sorting.py", "limits.md", "todo.txt"].map { folder.appending(path: $0).standardizedFileURL }
+        for file in files { try? "one\n".write(to: file, atomically: true, encoding: .utf8) }
+        await pause(1500)
+        model.open(folder)
+        for file in files { model.open(file) }
+        await pause(800)
+        func names() -> [String] { model.documents.map(\.name) }
+        let documents = model.documents
+        let (graphs, sorting, limits, todo) = (documents[0], documents[1], documents[2], documents[3])
+
+        model.prompt = .newGroup(graphs)
+        await shot("16-group-prompt", shots)
+        model.prompt = nil
+        model.submit(.newGroup(graphs), "Algorithms")
+        model.submit(.newGroup(limits), "Calculus")
+        check("groups get their own colors", model.groups.map(\.color) == [.blue, .green], model.groups)
+        await shot("16b-groups", shots)
+
+        // Real drags, along the row of tabs.
+        guard let window = model.window, let content = window.contentView else { return check("has a window", false) }
+        func drag(_ from: CGFloat, _ to: CGFloat) async {
+            let y = content.bounds.height - 26
+            func post(_ type: NSEvent.EventType, _ x: CGFloat) {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            post(.leftMouseDown, from)
+            await pause(100)
+            for step in 1...8 {
+                post(.leftMouseDragged, from + (to - from) * CGFloat(step) / 8)
+                await pause(40)
+            }
+            post(.leftMouseUp, to)
+            await pause(600)
+        }
+        // The row starts beside the sidebar; the first thing in it is the label of the first group.
+        let start = model.sidebarWidth + 12
+        let label = start + 30, firstTab = start + 130
+        await drag(firstTab, start + 560)
+        check("dragged beside its group, a tab leaves it", model.group(of: graphs) == nil && model.groups.map(\.name) == ["Calculus"], names())
+        model.submit(.newGroup(graphs), "Algorithms")
+        model.move(sorting, to: model.group(of: graphs))
+        await pause(300)
+        check("a tab joins a group behind its tabs", names() == ["graphs.md", "sorting.py", "limits.md", "todo.txt"], names())
+        model.move(graphs, to: nil)
+        await pause(300)
+        check("a tab leaves behind its group", names() == ["sorting.py", "graphs.md", "limits.md", "todo.txt"], names())
+        await drag(start + 230, label)
+        check("dragged onto the label, a tab joins", model.group(of: graphs)?.name == "Algorithms" && names().prefix(2) == ["sorting.py", "graphs.md"], names())
+
+        model.activate(todo)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: label, y: content.bounds.height - 26), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+        }
+        await pause(500)
+        check("a click folds the group", model.group(of: graphs)?.isCollapsed == true && model.tabItems.compactMap(\.document?.name) == ["limits.md", "todo.txt"])
+        await shot("16c-group-folded", shots)
+        model.activateNeighbor(1)
+        check("next tab skips folded ones", model.active === limits, model.active?.name ?? "")
+        model.open(files[1])
+        check("opening a file of a folded group shows it", model.tabItems.compactMap(\.document?.name) == ["sorting.py", "limits.md", "todo.txt"])
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(400)
+        await shot("16d-groups-dark", shots)
+        NSApp.appearance = NSAppearance(named: .aqua)
+
+        // What a new start brings back.
+        let again = AppModel(python: model.python)
+        again.restore()
+        check("groups come back", again.groups == model.groups && again.documents.map(\.name) == names()
+              && again.documents.map { again.group(of: $0)?.name } == model.documents.map { model.group(of: $0)?.name }, again.groups)
+        again.discardAll()
+        again.shutDown()
+
+        model.ungroup(model.group(of: limits)!)
+        check("ungrouping keeps the tabs", model.groups.count == 1 && model.documents.count == 4)
+        model.close(model.groups[0])
+        check("closing a group closes its tabs", names() == ["limits.md", "todo.txt"] && model.groups.isEmpty, names())
+        model.close(model.project)
         try? FileManager.default.removeItem(at: folder)
     }
 

@@ -121,6 +121,8 @@ private struct EditorCommands: Commands {
             Divider()
             Button("Next Tab") { model.activateNeighbor(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Previous Tab") { model.activateNeighbor(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("New Tab Group…") { model.active.map { model.prompt = .newGroup($0) } }
+                .keyboardShortcut("g", modifiers: [.command, .control]).disabled(model.active == nil)
             Divider()
             Menu("Plugins") {
                 ForEach(Plugin.allCases) { plugin in

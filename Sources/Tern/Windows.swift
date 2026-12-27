@@ -127,10 +127,11 @@ struct DetachedWindow: View {
 
 // MARK: Dragging out
 
-/// Lets a tab be dragged out into a window of its own, or onto another window.
+/// Lets a tab be dragged out into a window of its own, onto another window, or along the row of tabs.
 struct TearOff: ViewModifier {
     let title: String
-    let drop: (NSPoint) -> Void
+    /// Where it was let go: on the screen, and in the window it came from.
+    let drop: (NSPoint, CGPoint) -> Void
     @State private var ghost: DragGhost?
 
     func body(content: Content) -> some View {
@@ -141,10 +142,10 @@ struct TearOff: ViewModifier {
                     if ghost == nil { ghost = DragGhost(title: title) }
                     ghost?.move(to: point)
                 }
-                .onEnded { _ in
+                .onEnded { drag in
                     ghost?.close()
                     ghost = nil
-                    if let point = Self.pointer { drop(point) }
+                    if let point = Self.pointer { drop(point, drag.location) }
                 }
         )
         .onDisappear { ghost?.close() }
@@ -179,9 +180,10 @@ extension Workspace {
         return point.y > under.window!.frame.maxY - Self.barHeight ? .stay : .newWindow
     }
 
-    func drop(_ document: Document, from source: AppModel, at point: NSPoint) {
+    /// `stay` is called when the tab was let go in the row it came from.
+    func drop(_ document: Document, from source: AppModel, at point: NSPoint, stay: () -> Void) {
         switch target(at: point, from: source) {
-        case .stay: break
+        case .stay: stay()
         case .window(let model): move(document, to: model)
         case .newWindow: moveToNewWindow(document, at: point)
         }

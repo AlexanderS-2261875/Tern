@@ -41,6 +41,7 @@ final class Project: Identifiable {
     let folder: URL?
     fileprivate(set) var documents: [Document] = []
     fileprivate(set) var active: Document?
+    fileprivate(set) var groups = TabGroups<UUID>()
     @ObservationIgnored fileprivate var expanded: Set<String> = []
     /// Files to reopen the first time the project comes to the front.
     @ObservationIgnored fileprivate var pending: Preferences.Session?
@@ -58,7 +59,7 @@ final class Project: Identifiable {
 @Observable
 final class AppModel {
     enum Prompt: Identifiable {
-        case newFile(URL), newFolder(URL), rename(URL), addPackage(String), goToLine, renameSymbol(String)
+        case newFile(URL), newFolder(URL), rename(URL), addPackage(String), goToLine, renameSymbol(String), newGroup(Document), renameGroup(TabGroup)
         var id: String {
             switch self {
             case .newFile(let url): "file:\(url.path)"
@@ -67,6 +68,8 @@ final class AppModel {
             case .addPackage(let name): "package:\(name)"
             case .goToLine: "line"
             case .renameSymbol(let name): "symbol:\(name)"
+            case .newGroup(let document): "group:\(document.id)"
+            case .renameGroup(let group): "regroup:\(group.id)"
             }
         }
     }
@@ -177,7 +180,10 @@ final class AppModel {
         let project = project ?? self.project
         // A project that never came to the front still has its files waiting.
         guard isMain, project.pending == nil else { return }
-        preferences.sessions[project.key] = .init(files: project.documents.compactMap { $0.url?.path }, active: project.active?.url?.path)
+        let groups = project.groups.all.map { group in
+            Preferences.Session.Group(group: group, files: project.documents.filter { project.groups.group(of: $0.id)?.id == group.id }.compactMap { $0.url?.path })
+        }
+        preferences.sessions[project.key] = .init(files: project.documents.compactMap { $0.url?.path }, active: project.active?.url?.path, groups: groups)
     }
 
     private func rememberProjects() {
@@ -208,6 +214,10 @@ final class AppModel {
             for path in pending.files where FileManager.default.fileExists(atPath: path) && !documents.contains(where: { $0.url?.path == path }) {
                 if let document = try? Document(contentsOf: URL(filePath: path)) { add(document) }
             }
+            for stored in pending.groups ?? [] {
+                let tabs = stored.files.compactMap { path in documents.first { $0.url?.path == path }?.id }
+                arrange { $0.insert(stored.group, around: tabs, order: &$1) }
+            }
             project.active = documents.first { $0.url?.path == pending.active } ?? documents.last
         }
         watch()
@@ -234,6 +244,7 @@ final class AppModel {
         }
         closing.documents = []
         closing.active = nil
+        closing.groups = .init()
         if closing.hasTerminal { closing.terminal.stop() }
         projects.remove(at: index)
         if wasInFront { bring(projects.isEmpty ? loose : projects[min(index, projects.count - 1)]) } else { rememberProjects() }
@@ -295,6 +306,7 @@ final class AppModel {
     private func takeOut(_ document: Document) {
         guard let owner = owner(of: document), let index = owner.documents.firstIndex(where: { $0 === document }) else { return }
         owner.documents.remove(at: index)
+        owner.groups.forget(document.id)
         if owner.active === document {
             owner.active = nil
             let next = owner.documents.isEmpty ? nil : owner.documents[min(index, owner.documents.count - 1)]
@@ -314,7 +326,7 @@ final class AppModel {
         for document in allDocuments {
             retire(document)
         }
-        for project in projects + [loose] { (project.documents, project.active) = ([], nil) }
+        for project in projects + [loose] { (project.documents, project.active, project.groups) = ([], nil, .init()) }
     }
 
     // MARK: Folder
@@ -344,8 +356,10 @@ final class AppModel {
                 // Loose files come along, so nothing disappears behind the new project.
                 added.documents = loose.documents
                 added.active = loose.active
+                added.groups = loose.groups
                 loose.documents = []
                 loose.active = nil
+                loose.groups = .init()
                 preferences.sessions[""] = nil
             }
             projects.append(added)
@@ -480,6 +494,10 @@ final class AppModel {
                 if let line = Int(value) { active?.editor.goTo(line: line) }
             case .renameSymbol:
                 Task { await renameSymbol(to: value) }
+            case .newGroup(let document):
+                group(document, as: value)
+            case .renameGroup(let group):
+                update(group) { $0.name = value }
             case .addPackage:
                 addPackages(value.split(separator: " ").map(String.init))
             case .newFile(let parent):
@@ -589,8 +607,71 @@ final class AppModel {
     }
 
     func activateNeighbor(_ offset: Int) {
-        guard let active, let index = documents.firstIndex(where: { $0 === active }) else { return }
-        activate(documents[(index + offset + documents.count) % documents.count])
+        // Tabs folded away in a group are skipped.
+        let shown = tabItems.compactMap(\.document)
+        guard let active, let index = shown.firstIndex(where: { $0 === active }) else { return }
+        activate(shown[(index + offset + shown.count) % shown.count])
+    }
+
+    // MARK: Tab groups
+
+    /// What the row of tabs shows, in order.
+    enum TabItem: Identifiable {
+        case label(TabGroup, count: Int)
+        case tab(Document, TabGroup?)
+
+        var id: UUID {
+            switch self {
+            case .label(let group, _): group.id
+            case .tab(let document, _): document.id
+            }
+        }
+
+        var document: Document? { if case .tab(let document, _) = self { document } else { nil } }
+    }
+
+    var groups: [TabGroup] { project.groups.all }
+
+    var tabItems: [TabItem] {
+        let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+        return project.groups.items(order: documents.map(\.id), active: active?.id).compactMap { item in
+            switch item {
+            case .label(let group, let count): .label(group, count: count)
+            case .tab(let id, let group): byID[id].map { .tab($0, group) }
+            }
+        }
+    }
+
+    func group(of document: Document) -> TabGroup? { project.groups.group(of: document.id) }
+
+    /// Changes the groups, and the order of the tabs with them.
+    private func arrange(_ change: (inout TabGroups<UUID>, inout [UUID]) -> Void) {
+        let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+        var order = documents.map(\.id)
+        change(&project.groups, &order)
+        documents = order.compactMap { byID[$0] }
+        rememberFiles()
+    }
+
+    func group(_ document: Document, as name: String) {
+        arrange { $0.insert(TabGroup(name: name, color: $0.nextColor), around: [document.id], order: &$1) }
+    }
+
+    /// Without a group, the tab leaves the one it is in.
+    func move(_ document: Document, to group: TabGroup?) {
+        arrange { groups, order in
+            if let group { groups.add(document.id, to: group.id, order: &order) } else { groups.remove(document.id, order: &order) }
+        }
+    }
+
+    func update(_ group: TabGroup, _ change: (inout TabGroup) -> Void) { arrange { groups, _ in groups.update(group.id, change) } }
+
+    func ungroup(_ group: TabGroup) { arrange { groups, _ in groups.dissolve(group.id) } }
+
+    /// Closes every tab of a group, unless the user cancels at one with unsaved changes.
+    func close(_ group: TabGroup) {
+        let closing = documents.filter { self.group(of: $0)?.id == group.id }
+        if confirmClose(closing) { closing.forEach(remove) }
     }
 
     func close(_ document: Document) {

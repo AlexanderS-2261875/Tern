@@ -10,6 +10,7 @@ A small native macOS code editor for Python, web and RDF work. Swift, AppKit and
 - **[Notebooks](#notebooks)** that run in the same window, no browser needed
 - **[Graphs](#graphs)** from formulas with Python ranges, typeset as you type
 - **[PDFs](#pdf)** with highlighting, drawing and forms, and **[pictures](#pictures)** down to the pixel
+- **[Tab groups](#tab-groups)**: name, color and fold away the tabs that belong together
 - **[Windows](#windows)**: drag a tab out to give it a window of its own
 - **[Projects](#projects)**, a [terminal](#terminal), [Markdown](#markdown) pages and [plugins](#plugins) for Docker, Supabase, Vercel and Tailscale
 
@@ -62,6 +63,10 @@ None of these run the code in the opened folder; pressing Run does.
 ## Projects
 
 Open as many folders as you like with ⌘O; each one is a project with its own tabs, file tree and terminal. The project in front is shown at the bottom of the sidebar. Click it, or press ⇧⌘P, to switch to another project, close one, or open a new one. ⌥⌘] and ⌥⌘[ step through the open projects. Tern reopens the same projects, with their tabs, the next time it starts.
+
+## Tab groups
+
+Put tabs that belong together, such as the slides, notes and code of one course, in a named group: right-click a tab, or press ⌃⌘G. Drag a tab onto a group to add it, and beside the group to take it out. Click the name of a group to fold its tabs away and again to bring them back; right-click it to rename it, change its color, or close all its tabs. Groups come back with their project the next time Tern starts.
 
 ## Unsaved changes
 
