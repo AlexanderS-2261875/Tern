@@ -361,8 +361,23 @@ final class PDFPane: NSView {
     static let lookChanged = Notification.Name("TernPDFLookChanged")
     private var isDark = false
 
+    /// What a white page and black ink become on dark pages: #24262B, close to the app's dark panels, and #E8E8E8.
+    /// In linear light, which is what the filters work in.
+    private static let darkPaper = (red: 0.0176, green: 0.0194, blue: 0.0242), darkInk = 0.807
+
+    /// Squeezes black to white into dark paper to ink.
+    private static var softening: CIFilter {
+        CIFilter(name: "CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: darkInk - darkPaper.red, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: darkInk - darkPaper.green, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: darkInk - darkPaper.blue, w: 0),
+            "inputBiasVector": CIVector(x: darkPaper.red, y: darkPaper.green, z: darkPaper.blue, w: 0),
+        ])!
+    }
+
     /// Dark pages: everything under this view is inverted as it is drawn, and the hues turned back so
-    /// colors stay themselves. What is drawn is not changed, so saved marks keep their real colors.
+    /// colors stay themselves. The result is then lifted off black: a white page becomes a dark gray and
+    /// black ink a soft white, which leaves dark colors room to show. What is drawn is not changed, so saved marks keep their real colors.
     @objc private func refreshLook() {
         let dark = Preferences.shared.pdfDark
         wantsLayer = true
@@ -370,11 +385,11 @@ final class PDFPane: NSView {
             isDark = dark
             let invert = CIFilter(name: "CIColorInvert")!
             let hue = CIFilter(name: "CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])!
-            contentFilters = dark ? [invert, hue] : []
+            contentFilters = dark ? [invert, hue, Self.softening] : []
         }
         // The space around the pages is inverted too, so it starts out the other way.
-        view.backgroundColor = dark ? NSColor(white: 0.88, alpha: 1) : Theme.panel
-        thumbnails.backgroundColor = dark ? NSColor(white: 0.9, alpha: 1) : Theme.background
+        view.backgroundColor = dark ? NSColor(white: 0.985, alpha: 1) : Theme.panel
+        thumbnails.backgroundColor = dark ? NSColor(white: 0.99, alpha: 1) : Theme.background
     }
 
     override func layout() {

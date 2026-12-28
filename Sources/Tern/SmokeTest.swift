@@ -1596,7 +1596,7 @@ enum SmokeTest {
             }
             viewer.choose(.highlight)
             viewer.toggleDark()
-            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2)
+            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 3)
             if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 await pause(500)
                 view.cacheDisplay(in: view.bounds, to: bitmap)
