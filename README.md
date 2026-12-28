@@ -10,6 +10,7 @@ A small native macOS code editor for Python, web and RDF work. Swift, AppKit and
 - **[Notebooks](#notebooks)** that run in the same window, no browser needed
 - **[Graphs](#graphs)** from formulas with Python ranges, typeset as you type
 - **[PDFs](#pdf)** with highlighting, drawing and forms, and **[pictures](#pictures)** down to the pixel
+- **[Video and audio](#video-and-audio)** in a player made for lectures: speed, subtitles, repeats and times in your notes
 - **[Tab groups](#tab-groups)**: name, color and fold away the tabs that belong together
 - **[Windows](#windows)**: drag a tab out to give it a window of its own
 - **[Projects](#projects)**, a [terminal](#terminal), [Markdown](#markdown) pages and [plugins](#plugins) for Docker, Supabase, Vercel and Tailscale
@@ -106,6 +107,31 @@ A picture opens as a picture, not as text: PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP
 - The status bar shows the size in pixels, the file size, and the color and position of the pixel under the pointer
 - See-through parts show a checkerboard; choose white or black instead from the status bar
 - Animated GIFs play, and a picture that changes on disk is shown again by itself
+
+## Video and audio
+
+A recording opens in a player: MP4, MOV, M4V, MP3, M4A, WAV, FLAC, AIFF and whatever else macOS can play. It waits until you
+press play, and opens again where you stopped. It plays on while you work in another tab, whose icon then shows a speaker.
+
+- Up to 3× speed, with voices at their own pitch
+- Point at the timeline to see what is there; drag to go there. Audio shows its loudness, so silence is easy to skip
+- Subtitles from inside the file, or from an `.srt` or `.vtt` beside it with the same name, and chapters if the file has them
+- Mark a section with `[` and `]` to hear it over and over
+- ⌘C copies the frame in view in full size, such as a slide. ⌃⌘T puts the time, like `[12:34]`, in the text you are writing
+- Picture in picture, full screen, and the play key of the keyboard or headphones
+
+| Keys, with the player in front | |
+| --- | --- |
+| Space or K | play or pause |
+| ← → and J L | 5 and 10 seconds back or ahead |
+| , and . | one frame back or ahead |
+| < and > | slower, faster |
+| ↑ ↓ and M | volume, mute |
+| 0 to 9 | to that tenth of the recording |
+| [ ] and \\ | start, end and clear the section that repeats |
+| C, P and F | subtitles, picture in picture, full screen |
+
+From any tab: ⌥⌘P plays or pauses, ⌃⌘← and ⌃⌘→ go 10 seconds back or ahead. macOS cannot play MKV, WebM, AVI or OGG; convert those first.
 
 ## Notebooks
 

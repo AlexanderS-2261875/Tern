@@ -45,6 +45,9 @@ final class Document: Identifiable {
     /// Set for a picture, which is looked at instead of edited.
     @ObservationIgnored private(set) var viewer: ImageViewer?
 
+    /// Set for a video or a sound, which is played.
+    @ObservationIgnored private(set) var media: MediaViewer?
+
     /// Set for a PDF, which is read and marked up in its own view.
     @ObservationIgnored private(set) var pdf: PDFViewer?
 
@@ -104,6 +107,14 @@ final class Document: Identifiable {
             let viewer = ImageViewer(url: url)
             viewer.load()
             self.viewer = viewer
+            return
+        }
+        if MediaViewer.opens(url) {
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw CocoaError(.fileReadNoPermission) }
+            diskDate = Self.modificationDate(of: url)
+            let media = MediaViewer(url: url)
+            media.load()
+            self.media = media
             return
         }
         savedText = try read(url)
@@ -221,6 +232,11 @@ final class Document: Identifiable {
             diskDate = Self.modificationDate(of: url)
             return viewer.load()
         }
+        if let media {
+            guard changedOnDisk, let url else { return }
+            diskDate = Self.modificationDate(of: url)
+            return media.load()
+        }
         if let pdf {
             // Unsaved marks win over what another program wrote; saving asks first.
             guard changedOnDisk, !isDirty, let url else { return }
@@ -243,6 +259,7 @@ final class Document: Identifiable {
     func moved(to url: URL) {
         self.url = url
         viewer?.url = url
+        media?.url = url
         pdf?.url = url
         notebook?.url = url
     }
@@ -251,7 +268,7 @@ final class Document: Identifiable {
 
     /// Puts unsaved text aside, at most every few seconds however fast it changes.
     func keepDraft() {
-        guard isDirty, draft == nil, pdf == nil, viewer == nil else { return }
+        guard isDirty, draft == nil, pdf == nil, viewer == nil, media == nil else { return }
         draft = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }

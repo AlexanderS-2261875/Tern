@@ -13,6 +13,16 @@ final class Preferences {
 
     var fontSize: CGFloat { didSet { defaults.set(Double(fontSize), forKey: "fontSize") } }
 
+    /// How fast and loud recordings play, and whether they show subtitles.
+    var mediaRate: Float { didSet { defaults.set(mediaRate, forKey: "mediaRate") } }
+    var mediaVolume: Float { didSet { defaults.set(mediaVolume, forKey: "mediaVolume") } }
+    var mediaCaptions: Bool { didSet { defaults.set(mediaCaptions, forKey: "mediaCaptions") } }
+
+    /// Where each recording was stopped.
+    @ObservationIgnored var mediaPositions: MediaPositions {
+        didSet { defaults.set(try? JSONEncoder().encode(mediaPositions), forKey: "mediaPositions") }
+    }
+
     /// The tabs a project had open. Loose files are kept under the empty path.
     struct Session: Codable {
         var files: [String] = []
@@ -63,5 +73,10 @@ final class Preferences {
         let stored = defaults.double(forKey: "fontSize")
         fontSize = stored > 0 ? stored : 13
         pdfDark = defaults.bool(forKey: "pdfDark")
+        let rate = defaults.float(forKey: "mediaRate")
+        mediaRate = MediaViewer.speeds.contains(rate) ? rate : 1
+        mediaVolume = defaults.object(forKey: "mediaVolume") == nil ? 1 : min(1, max(0, defaults.float(forKey: "mediaVolume")))
+        mediaCaptions = defaults.object(forKey: "mediaCaptions") as? Bool ?? true
+        mediaPositions = defaults.data(forKey: "mediaPositions").flatMap { try? JSONDecoder().decode(MediaPositions.self, from: $0) } ?? MediaPositions()
     }
 }

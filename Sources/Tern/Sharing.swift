@@ -46,8 +46,8 @@ extension Document {
             pdf.reportDirty()
         }
         if let url, !isDirty, FileManager.default.fileExists(atPath: url.path) { return url.resolvingSymlinksInPath() }
-        // A picture has no unsaved form to fall back on.
-        if viewer != nil { throw CocoaError(.fileNoSuchFile) }
+        // A picture or recording has no unsaved form to fall back on.
+        if viewer != nil || media != nil { throw CocoaError(.fileNoSuchFile) }
         let copy = try Sharing.place(for: url?.lastPathComponent ?? "\(name).\(newExtension)")
         try currentData().write(to: copy, options: .atomic)
         return copy

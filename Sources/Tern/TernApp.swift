@@ -173,6 +173,26 @@ private struct EditorCommands: Commands {
             }
             .disabled(notebook == nil)
         }
+        // Also from another tab, so a lecture can be paused while writing about it. In its own tab single keys do more.
+        CommandMenu("Playback") {
+            Group {
+                Button(model.playback?.isPlaying == true ? "Pause" : "Play") { model.playback?.toggle() }.keyboardShortcut("p", modifiers: [.command, .option])
+                Button("Back 10 Seconds") { model.playback?.skip(-10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .control])
+                Button("Forward 10 Seconds") { model.playback?.skip(10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .control])
+                Button("Faster") { model.playback?.changeRate(faster: true) }
+                Button("Slower") { model.playback?.changeRate(faster: false) }
+            }
+            .disabled(model.playback == nil)
+            Divider()
+            Button("Insert Current Time in Text") { model.insertTime() }.keyboardShortcut("t", modifiers: [.command, .control]).disabled(!model.canInsertTime)
+            Divider()
+            Group {
+                Button("Copy Frame") { model.active?.media?.copyFrame() }
+                Button("Picture in Picture") { model.active?.media?.togglePictureInPicture() }
+                Button("Full Screen Video") { model.active?.media?.toggleFullScreen() }
+            }
+            .disabled(model.active?.media?.hasVideo != true)
+        }
         CommandMenu("Run") {
             Button("Run File") { model.run() }.keyboardShortcut("r").disabled(!model.canRun || model.isRunning)
             Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(!model.isRunning)

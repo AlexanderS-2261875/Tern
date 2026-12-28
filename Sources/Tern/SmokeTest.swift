@@ -1,12 +1,13 @@
 #if DEBUG
 import AppKit
+import AVFoundation
 import PDFKit
 import WebKit
 import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups, media or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -26,6 +27,8 @@ enum SmokeTest {
                 await runGraph(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "safety" {
                 await runSafety(model, demo: URL(filePath: demo))
+            } else if variables["TERN_ONLY"] == "media" {
+                await runMedia(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "groups" {
                 await runGroups(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "windows" {
@@ -1016,6 +1019,210 @@ enum SmokeTest {
         await pause(700)
         if let document = workspace.others.last?.active { works(document, in: workspace.others.last, "a file dragged from the tree shows and takes typing") } else { check("a file dragged from the tree opens", false) }
         workspace.all.forEach { $0.discardAll() }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// A video that turns from red to blue halfway, so a frame says where it is from.
+    private static func makeVideo(_ url: URL, seconds: Int) async throws {
+        let (width, height) = (640, 360)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<seconds * 10 {
+            while !input.isReadyForMoreMediaData { await pause(5) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            guard let buffer else { continue }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            context.setFillColor(frame < seconds * 5 ? CGColor(srgbRed: 0.8, green: 0.1, blue: 0.1, alpha: 1) : CGColor(srgbRed: 0.1, green: 0.1, blue: 0.8, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: frame * (width - 40) / (seconds * 10), y: 160, width: 40, height: 40))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 10))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+    }
+
+    private static func runMedia(_ model: AppModel, demo: URL, shots: URL) async {
+        let folder = demo.appending(path: "media")
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func file(_ name: String) -> URL { folder.appending(path: name).standardizedFileURL }
+        let (video, sound, foreign, notes) = (file("lecture.mp4"), file("talk.wav"), file("old.mkv"), file("notes.md"))
+        do {
+            try await makeVideo(video, seconds: 40)
+            let format = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1)!, buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22050 * 20)!
+            buffer.frameLength = buffer.frameCapacity
+            // Loud first, then silent, then loud.
+            for index in 0..<Int(buffer.frameLength) {
+                let second = Double(index) / 22050
+                buffer.floatChannelData![0][index] = (8..<12).contains(second) ? 0 : Float(sin(second * 1400) * abs(sin(second * 1.3)) * 0.8)
+            }
+            try AVAudioFile(forWriting: sound, settings: format.settings).write(from: buffer)
+        } catch { return check("sample recordings", false, error) }
+        try? Data([0x1A, 0x45, 0xDF, 0xA3]).write(to: foreign)
+        try? "# Notes\n".write(to: notes, atomically: true, encoding: .utf8)
+        try? "1\n00:00:09,000 --> 00:00:14,000\nA limit is <i>not</i> a value\n".write(to: file("lecture.srt"), atomically: true, encoding: .utf8)
+        let settings = Preferences.shared
+        (settings.mediaRate, settings.mediaVolume, settings.mediaCaptions) = (1, 1, true)
+        settings.mediaPositions = MediaPositions()
+        await pause(1200)
+        model.open(folder)
+        model.open(video)
+        guard let media = model.active?.media else { return check("a video opens in the player", false) }
+        media.setMuted(true)
+        for _ in 0..<50 where media.state == .loading { await pause(100) }
+        check("a video opens in the player", media.state == .ready && media.hasVideo && media.videoSize == CGSize(width: 640, height: 360) && abs(media.duration - 40) < 0.2, "\(media.state) \(media.duration)")
+        await pause(500)
+        check("it waits to be played", !media.isPlaying && media.time == 0)
+        check("it takes the keys", model.window?.firstResponder === media.pane)
+
+        func key(_ text: String, code: UInt16 = 0) {
+            model.window?.firstResponder?.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: model.window!.windowNumber,
+                                                                       context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!)
+        }
+        key(" ")
+        await pause(1500)
+        check("Space plays", media.isPlaying && media.time > 0.5 && media.time < 2.5, media.time)
+        key("l")
+        await pause(600)
+        check("L skips ahead", media.time > 10 && media.time < 14, media.time)
+        check("subtitles beside the file are shown", media.captionText == "A limit is not a value", media.captionText ?? "none")
+        let shown = media.pane.video.displayedPixelBuffer().map { CIImage(cvPixelBuffer: $0) }.flatMap { CIContext().createCGImage($0, from: $0.extent) }
+        let red = shown.map { NSBitmapImageRep(cgImage: $0) }?.colorAt(x: 10, y: 10)
+        check("the picture is on screen", (red?.redComponent ?? 0) > 0.6 && (red?.blueComponent ?? 1) < 0.4, String(describing: red))
+        await shot("17-video", shots)
+        key("c")
+        check("C hides them", media.captionText == nil && media.captionChoice == .off)
+        key("c")
+        key(">")
+        key(">")
+        check("> plays faster", media.rate == 1.5 && media.player.rate == 1.5, media.player.rate)
+        let before = media.time, clock = ContinuousClock.now
+        await pause(2000)
+        let passed = Double(clock.duration(to: .now).components.attoseconds) / 1e18 + Double(clock.duration(to: .now).components.seconds)
+        check("and that much faster", abs((media.time - before) / passed - 1.5) < 0.2, (media.time - before) / passed)
+        key(" ")
+        check("Space pauses", !media.isPlaying && media.player.rate == 0)
+        key("9")
+        await pause(500)
+        check("a digit jumps", abs(media.time - 36) < 0.2, media.time)
+        let there = media.player.currentTime().seconds
+        key(",")
+        await pause(500)
+        check("a comma goes one frame back", abs(there - media.player.currentTime().seconds - 0.1) < 0.03, there - media.player.currentTime().seconds)
+        await media.copyFrame()?.value
+        let copied = NSImage(pasteboard: .general)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let color = copied.map { NSBitmapImageRep(cgImage: $0) }?.colorAt(x: 10, y: 10)
+        check("the frame is copied in full size", copied?.width == 640 && (color?.blueComponent ?? 0) > 0.6 && (color?.redComponent ?? 1) < 0.4, "\(copied?.width ?? 0) \(String(describing: color))")
+        for step in 0..<60 { media.seek(to: Double(step) / 2) }
+        await pause(900)
+        check("fast dragging ends where it should", abs(media.player.currentTime().seconds - 29.5) < 0.1, media.player.currentTime().seconds)
+        media.showPreview(at: 5)
+        for _ in 0..<30 where media.preview == nil { await pause(50) }
+        check("the timeline shows a small picture", media.preview != nil)
+        media.showPreview(at: nil)
+
+        media.setRate(2)
+        media.seek(to: 3)
+        await pause(300)
+        media.startSection()
+        media.seek(to: 5)
+        await pause(300)
+        media.endSection()
+        media.play()
+        await pause(3000)
+        check("a section repeats", media.isPlaying && (2.9...5.4).contains(media.time), media.time)
+        await shot("17b-video-section", shots)
+        media.clearSection()
+        media.setRate(1)
+
+        media.toggleFullScreen()
+        await pause(900)
+        let screen = NSApp.windows.first { $0.isVisible && $0.styleMask == .borderless && $0.frame == NSScreen.main?.frame }
+        check("full screen covers the screen", screen != nil && media.isFullScreen)
+        if let view = screen?.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: shots.appending(path: "17c-video-screen.png"))
+        }
+        screen?.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: screen!.windowNumber, context: nil,
+                                               characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+        await pause(300)
+        check("Escape leaves it, still playing", !media.isFullScreen && screen?.isVisible == false && media.isPlaying)
+
+        // It goes on while another tab is in front, for taking notes.
+        media.seek(to: 12)
+        model.open(notes)
+        await pause(1200)
+        check("it plays on behind another tab", media.isPlaying && media.time > 12.5 && MediaViewer.current === media && model.playback === media, media.time)
+        await shot("17d-playing-behind", shots)
+        model.active!.editor.textView.setSelectedRange(NSRange(location: 8, length: 0))
+        model.insertTime()
+        check("the time goes into the notes", model.active!.editor.text.hasPrefix("# Notes\n[0:1") && model.active!.editor.text.hasSuffix("] "), model.active!.editor.text)
+        model.active!.editor.textView.undoManager?.undo()
+
+        model.open(sound)
+        guard let talk = model.active?.media else { return check("a sound opens in the player", false) }
+        talk.setMuted(true)
+        for _ in 0..<50 where talk.state == .loading { await pause(100) }
+        await pause(800)
+        check("a sound opens in the player", talk.state == .ready && !talk.hasVideo && abs(talk.duration - 20) < 0.1, talk.duration)
+        let bars = talk.bars
+        check("its shape is drawn", bars.count == 600 && bars[0..<230].max()! > 0.6 && bars[250..<350].max()! < 0.05 && bars[370...].max()! > 0.6, bars.max() ?? -1)
+        talk.play()
+        await pause(1000)
+        check("only one plays at a time", talk.isPlaying && !media.isPlaying && media.player.rate == 0)
+        talk.seek(to: 11)
+        await pause(300)
+        await shot("17e-audio", shots)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(400)
+        await shot("17f-audio-dark", shots)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        talk.seek(to: 19.5)
+        await pause(1500)
+        check("it stops at the end", !talk.isPlaying && talk.time > 19.9, talk.time)
+        talk.repeats = true
+        talk.seek(to: 19.5)
+        talk.play()
+        await pause(1500)
+        check("or starts again", talk.isPlaying && talk.time < 3, talk.time)
+        talk.pause()
+
+        model.open(foreign)
+        for _ in 0..<50 where model.active?.media?.state == .loading { await pause(100) }
+        if case .failed(let reason)? = model.active?.media?.state { check("a file macOS cannot play says so", reason.contains("MKV"), reason) } else { check("a file macOS cannot play says so", false) }
+        await shot("17g-cannot-play", shots)
+
+        // Closed and opened again, it goes on where it was.
+        media.seek(to: 21)
+        await pause(300)
+        let owner = model.documents.first { $0.media === media }!
+        check("saving a recording writes nothing", model.save(owner) && !owner.isDirty)
+        model.close(owner)
+        check("closing its tab stops it", !media.isPlaying && media.player.currentItem == nil)
+        model.open(video)
+        for _ in 0..<50 where model.active?.media?.state == .loading { await pause(100) }
+        await pause(300)
+        let again = model.active?.media
+        check("it goes on where it was", again !== media && abs((again?.time ?? 0) - 21) < 0.2 && again?.isPlaying == false, again?.time ?? -1)
+
+        // The tab in a window of its own.
+        again?.setMuted(true)
+        again?.play()
+        model.workspace?.moveToNewWindow(model.active!, at: NSPoint(x: 500, y: 700))
+        await pause(1500)
+        let other = model.workspace?.others.first
+        check("it plays on in another window", again?.isPlaying == true && other?.active?.media === again && again?.pane.window === other?.window && again?.pane.window != nil)
+        for document in model.documents { document.discardDraft() }
+        (settings.mediaRate, settings.mediaVolume) = (1, 1)
         try? FileManager.default.removeItem(at: folder)
     }
 

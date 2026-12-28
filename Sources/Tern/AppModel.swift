@@ -265,7 +265,10 @@ final class AppModel {
     func shutDown() {
         runner.stop()
         watcher?.stop()
-        allDocuments.forEach { $0.notebook?.shutDown() }
+        allDocuments.forEach {
+            $0.notebook?.shutDown()
+            $0.media?.stop()
+        }
         for project in projects + [loose] where project.hasTerminal { project.terminal.stop() }
     }
 
@@ -301,6 +304,7 @@ final class AppModel {
         python.detach(document)
         document.notebook?.shutDown()
         document.graph?.stop()
+        document.media?.stop()
         document.discardDraft()
     }
 
@@ -532,7 +536,7 @@ final class AppModel {
         for document in allDocuments {
             guard let path = document.url?.path, path == url.path || path.hasPrefix(url.path + "/") else { continue }
             document.moved(to: URL(filePath: destination.path + path.dropFirst(url.path.count)))
-            guard document.notebook == nil, document.graph == nil, document.pdf == nil, document.viewer == nil else { continue }
+            guard document.notebook == nil, document.graph == nil, document.pdf == nil, document.viewer == nil, document.media == nil else { continue }
             let language = Language.detect(filename: document.name, content: document.editor.text)
             if language != document.language { setLanguage(language, for: document) }
         }
@@ -582,6 +586,11 @@ final class AppModel {
         }
         document.editor.textView.onCommandClick = { [weak self] in self?.goToDefinition() }
         document.editor.textView.onCommandRightClick = { [weak self] in self?.findUsages() }
+        document.media?.reveal = { [weak self, weak document] in
+            // Asked through the window that holds the tab now.
+            guard let self, let document else { return }
+            (document.url.flatMap { self.workspace?.holder(of: $0)?.model } ?? self).show(document)
+        }
         document.notebook?.makeCommand = { [weak self, weak document] in
             // Asked through the window that holds the tab now.
             guard let self, let document, let url = document.url else { return nil }
@@ -603,7 +612,7 @@ final class AppModel {
         if let notebook = document.notebook { return notebook.focusSelected() }
         if let graph = document.graph { return graph.focusFirst() }
         DispatchQueue.main.async {
-            let view: NSView = document.viewer?.pane ?? document.pdf?.pane.view ?? document.editor.textView
+            let view: NSView = document.viewer?.pane ?? document.media?.pane ?? document.pdf?.pane.view ?? document.editor.textView
             view.window?.makeFirstResponder(view)
         }
     }
@@ -613,6 +622,22 @@ final class AppModel {
         let shown = tabItems.compactMap(\.document)
         guard let active, let index = shown.firstIndex(where: { $0 === active }) else { return }
         activate(shown[(index + offset + shown.count) % shown.count])
+    }
+
+    // MARK: Recordings
+
+    /// What the Playback menu acts on: the recording in front, or else the one that plays behind it.
+    var playback: MediaViewer? { active?.media ?? MediaViewer.current }
+
+    /// Text being typed, to put the time of a recording in.
+    var canInsertTime: Bool {
+        guard let active, MediaViewer.current != nil else { return false }
+        return active.media == nil && active.viewer == nil && active.pdf == nil && active.graph == nil && active.notebook == nil
+    }
+
+    func insertTime() {
+        guard canInsertTime, let active, let media = MediaViewer.current else { return NSSound.beep() }
+        active.editor.textView.insertText("[\(MediaTime.text(media.time))] ", replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     // MARK: Tab groups
@@ -718,8 +743,8 @@ final class AppModel {
 
     @discardableResult
     func save(_ document: Document, as newLocation: Bool = false) -> Bool {
-        // A picture is never changed here, so there is nothing to write.
-        if document.viewer != nil { return true }
+        // A picture or recording is never changed here, so there is nothing to write.
+        if document.viewer != nil || document.media != nil { return true }
         // Text being typed into the page counts as part of the file.
         document.pdf?.pane.finishTyping()
         var destination = document.url
@@ -767,6 +792,7 @@ final class AppModel {
         if let viewer = active?.viewer {
             return delta.map { $0 > 0 ? viewer.zoomIn() : viewer.zoomOut() } ?? viewer.fit()
         }
+        if active?.media != nil { return }
         if let pdf = active?.pdf {
             return delta.map { $0 > 0 ? pdf.zoomIn() : pdf.zoomOut() } ?? pdf.fit()
         }
@@ -975,7 +1001,7 @@ final class AppModel {
     func scheduleCheck(_ document: Document, delay: Duration = .milliseconds(450)) {
         checks[document.id]?.cancel()
         // Cells are not checked yet.
-        guard document.notebook == nil, document.graph == nil else { return }
+        guard document.notebook == nil, document.graph == nil, document.media == nil else { return }
         checks[document.id] = Task { [weak self, weak document] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             // A half-typed name is not a mistake yet.

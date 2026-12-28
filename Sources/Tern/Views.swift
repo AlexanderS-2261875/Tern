@@ -52,6 +52,10 @@ struct ContentView: View {
                 TopBar(model: model).padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
                 if let viewer = model.active?.viewer {
                     PaneHost(pane: viewer.pane, focus: viewer.pane) { model.active?.viewer === viewer }
+                } else if let media = model.active?.media {
+                    PaneHost(pane: media.pane, focus: media.pane) { model.active?.media === media }
+                        .overlay { MediaOverlay(viewer: media) }
+                    MediaControls(viewer: media).id(ObjectIdentifier(media))
                 } else if let pdf = model.active?.pdf {
                     PDFToolbar(viewer: pdf)
                     Paint.border.frame(height: 1)
@@ -80,7 +84,7 @@ struct ContentView: View {
                     PDFBar(viewer: pdf)
                 } else if let graph = model.active?.graph {
                     GraphBar(viewer: graph).id(ObjectIdentifier(graph))
-                } else if let document = model.active, document.notebook == nil {
+                } else if let document = model.active, document.notebook == nil, document.media == nil {
                     StatusBar(model: model, document: document)
                 }
             }
@@ -581,6 +585,9 @@ private struct FileIcon: View {
         if lower.hasPrefix(".git") { return Look("arrow.triangle.branch", red) }
         switch kind {
         case "png", "jpg", "jpeg", "gif", "webp", "heic", "icns", "ico", "tiff", "bmp": return Look("photo", purple)
+        case _ where ["mp4", "m4v", "mov", "qt", "mpg", "mpeg", "3gp", "3g2", "mkv", "webm", "avi", "wmv", "flv", "ogv"].contains(kind): return Look("film", purple)
+        case _ where MediaViewer.playable.contains(kind) || MediaViewer.foreign.contains(kind): return Look("waveform", teal)
+        case "srt", "vtt": return Look("captions.bubble", Paint.secondary)
         case "svg": return Look("scribble.variable", amber)
         case "pdf": return Look("doc.richtext", red)
         case "zip", "tar", "gz", "tgz", "dmg": return Look("archivebox", Paint.secondary)
@@ -837,7 +844,11 @@ private struct TabStrip: View {
             HStack(spacing: 4) {
                 Button(action: select) {
                     HStack(spacing: 6) {
-                        FileIcon(name: document.name).font(.system(size: 11))
+                        Group {
+                            // Shows which tab the sound comes from.
+                            if document.media?.isPlaying == true { Image(systemName: "speaker.wave.2.fill").foregroundStyle(Paint.accent).frame(width: 16) } else { FileIcon(name: document.name) }
+                        }
+                        .font(.system(size: 11))
                             .saturation(isActive || isHovered ? 1 : 0.6)
                             .opacity(isActive || isHovered ? 1 : 0.8)
                         Text(document.name).font(.system(size: 12)).foregroundStyle(isActive || isHovered ? Paint.text : Paint.secondary)
