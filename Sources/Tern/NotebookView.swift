@@ -296,9 +296,18 @@ private struct NotebookToolbar: View {
     let viewer: NotebookViewer
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            // In a narrow window the signs alone; what they do shows under the pointer.
+            row.labelStyle(.iconOnly)
+        }
+        .frame(height: 34)
+    }
+
+    private var row: some View {
         HStack(spacing: 4) {
             button("Code", "plus", "Add a code cell below (⇧⌘B)") { viewer.insertBelow(.code) }
-            button("Markdown", "plus", "Add a Markdown cell below") { viewer.insertBelow(.markdown) }
+            button("Markdown", "text.badge.plus", "Add a Markdown cell below") { viewer.insertBelow(.markdown) }
             Paint.border.frame(width: 1, height: 16).padding(.horizontal, 4)
             button("Run All", "forward.fill", "Run every code cell (⌘R)") { viewer.runAll() }
             button("Restart", "arrow.clockwise", "Start the kernel again, forgetting its variables") { viewer.restart() }
@@ -306,10 +315,9 @@ private struct NotebookToolbar: View {
             if !viewer.deleted.isEmpty { button("Undo Delete", "arrow.uturn.backward", "Bring back the last deleted cell") { viewer.undoDelete() } }
             Spacer()
             if viewer.kernel == .starting || viewer.isBusy { ProgressView().controlSize(.small) }
-            Text(status).font(.system(size: 11)).foregroundStyle(Paint.secondary)
+            Text(status).font(.system(size: 11)).foregroundStyle(Paint.secondary).lineLimit(1)
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
     }
 
     private var status: String {

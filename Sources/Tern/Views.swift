@@ -6,6 +6,8 @@ struct ContentView: View {
     @Bindable var model: AppModel
     @State private var outputHeight: CGFloat = 200
     @State private var columns: NavigationSplitViewVisibility
+    /// The sidebar went by itself, for lack of room, and comes back by itself.
+    @State private var gaveWay = false
     @Environment(\.openWindow) private var openWindow
 
     init(model: AppModel) {
@@ -32,6 +34,13 @@ struct ContentView: View {
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .tint(Paint.accent)
+        .overlay(alignment: .topLeading) {
+            if model.isFullScreen {
+                FullScreenButtons(model: model) { withAnimation { columns = columns == .detailOnly ? .all : .detailOnly } }
+                    .padding(.top, model.menuBarOverlap)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
         .overlay(alignment: .top) {
             Group {
                 if let palette = model.palette {
@@ -43,26 +52,24 @@ struct ContentView: View {
             .padding(.top, 20)
         }
         .background(WindowSetup(model: model))
+        // Half a screen, beside another app, is too narrow for the files, the pages and their tools together.
+        .onGeometryChange(for: Bool.self) { $0.size.width < 820 } action: { isNarrow in
+            if isNarrow, columns != .detailOnly {
+                (columns, gaveWay) = (.detailOnly, true)
+            } else if !isNarrow, gaveWay {
+                (columns, gaveWay) = (.all, false)
+            }
+        }
         .onAppear { if model.isMain { model.workspace?.openWindow = { openWindow(id: "file", value: $0) } } }
     }
 
     private var detail: some View {
             VStack(spacing: 0) {
                 // The window buttons take the start of the row: alone, or with the sidebar button when the sidebar is hidden.
-                HStack(spacing: 0) {
-                    if model.isFullScreen, model.isMain {
-                        // Their usual place is in the title bar, which is out of sight here.
-                        IconButton(title: "Show or hide the sidebar (⌃⌘S)", symbol: "sidebar.left", size: 28, symbolSize: 14, weight: .regular) {
-                            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
-                        }
-                        .padding(.leading, 12)
-                        IconButton(title: "Leave full screen (⌃⌘F)", symbol: "arrow.down.right.and.arrow.up.left", size: 28, symbolSize: 13, weight: .regular) {
-                            model.window?.toggleFullScreen(nil)
-                        }
-                    }
-                    TopBar(model: model)
-                }
-                .padding(.leading, model.isFullScreen ? 0 : model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
+                // In full screen `FullScreenButtons` stand there instead.
+                TopBar(model: model)
+                    .padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
+                    .padding(.top, model.menuBarOverlap)
                 if let viewer = model.active?.viewer {
                     PaneHost(pane: viewer.pane, focus: viewer.pane) { model.active?.viewer === viewer }
                 } else if let media = model.active?.media {
@@ -198,16 +205,23 @@ private struct WindowSetup: NSViewRepresentable {
             observe(NSWindow.didBecomeKeyNotification, window) { model in model.workspace?.front = model }
             observe(NSWindow.willCloseNotification, window) { model in model.workspace?.windowClosed(model) }
             // Once it is done: macOS can still refuse it, and does not say so here.
+            observe(NSWindow.willEnterFullScreenNotification, window) { [weak self] in $0.buttonPlaces = self?.buttonPlaces() ?? [] }
             observe(NSWindow.didEnterFullScreenNotification, window) { [weak self] in
                 $0.isFullScreen = true
                 self?.showTitleBar(false)
+                self?.followMenuBar()
             }
+            observe(MenuBarWatch.changed, nil) { [weak self] _ in self?.followMenuBar() }
+            MenuBarWatch.start()
             observe(NSWindow.willExitFullScreenNotification, window) { [weak self] _ in self?.showTitleBar(true) }
-            observe(NSWindow.didExitFullScreenNotification, window) { $0.isFullScreen = false }
+            observe(NSWindow.didExitFullScreenNotification, window) {
+                $0.isFullScreen = false
+                $0.menuBarOverlap = 0
+            }
             if window.isKeyWindow { model.workspace?.front = model }
         }
 
-        private func observe(_ name: Notification.Name, _ window: NSWindow, _ action: @escaping @MainActor @Sendable (AppModel) -> Void) {
+        private func observe(_ name: Notification.Name, _ window: NSWindow?, _ action: @escaping @MainActor @Sendable (AppModel) -> Void) {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { if let model = self?.model { action(model) } }
             })
@@ -216,10 +230,31 @@ private struct WindowSetup: NSViewRepresentable {
         /// In full screen macOS moves the title bar to a window of its own, an opaque strip over the tabs.
         /// Asking for it to hide by itself (`windowToolbarFullScreenVisibility`) does not always work.
         private func showTitleBar(_ shows: Bool) {
-            guard let model, model.isMain, let window, let bar = window.standardWindowButton(.closeButton)?.superview, shows || bar.window !== window else { return }
-            // All the strip draws. The strip itself is clear, but macOS keeps setting how clear.
-            (bar.superview ?? bar).isHidden = !shows
-            if bar.window !== window { bar.window?.ignoresMouseEvents = !shows }
+            guard let window, let bar = window.standardWindowButton(.closeButton) else { return }
+            // All the strip holds: beside the bar macOS shows frosted panels in it when the pointer comes to the top.
+            // The strip itself is clear, but macOS keeps setting how clear.
+            guard let strip = bar.window, strip !== window else { return }
+            strip.contentView?.isHidden = !shows
+            strip.ignoresMouseEvents = !shows
+        }
+
+        /// Moves the tabs, and what is under them, below the menu bar for as long as it is there.
+        private func followMenuBar() {
+            guard let model, model.isFullScreen, let window else { return }
+            // The strip comes along with the menu bar, and may have been drawn anew.
+            showTitleBar(false)
+            let overlap = MenuBarWatch.overlap(with: window)
+            if overlap != model.menuBarOverlap { withAnimation(.easeOut(duration: 0.2)) { model.menuBarOverlap = overlap } }
+        }
+
+        /// Where the red, yellow and green buttons are, from the top left of the window.
+        private func buttonPlaces() -> [CGRect] {
+            guard let window else { return [] }
+            return [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { type in
+                guard let button = window.standardWindowButton(type), button.window === window else { return nil }
+                let place = button.convert(button.bounds, to: nil)
+                return CGRect(x: place.minX, y: window.frame.height - place.maxY, width: place.width, height: place.height)
+            }
         }
 
         @objc private func closeDetached() {
@@ -317,6 +352,8 @@ private struct PaneHost: NSViewRepresentable {
 private struct Sidebar: View {
     let model: AppModel
     @State private var selection: String?
+    /// What macOS keeps free above the list by itself.
+    @State private var safeTop: CGFloat = 52
 
     /// The plugin in place of the file tree, unless it was hidden meanwhile.
     private var plugin: Plugin? { model.plugins.selected.flatMap { model.plugins.isShown($0, in: model.folder) ? $0 : nil } }
@@ -327,6 +364,9 @@ private struct Sidebar: View {
             if !model.plugins.shown(in: model.folder).isEmpty || plugin != nil { PluginStrip(model: model) }
             if !model.projects.isEmpty { ProjectSwitcher(model: model) }
         }
+        // In full screen the title bar may no longer hold the row of the window buttons free.
+        .padding(.top, model.isFullScreen ? max(0, 52 + model.menuBarOverlap - safeTop) : 0)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
     }
 
     private var files: some View {
@@ -685,6 +725,8 @@ private struct TabStrip: View {
             .scrollIndicators(.never)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
             .onChange(of: model.active?.id) { _, id in if let id { proxy.scrollTo(id) } }
+            // A window made narrower must not leave the tab in front out of sight. Once the row has its new size.
+            .onChange(of: row.width) { DispatchQueue.main.async { if let id = model.active?.id { proxy.scrollTo(id) } } }
         }
         .frame(height: 28)
     }
