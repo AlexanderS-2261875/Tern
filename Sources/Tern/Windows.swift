@@ -130,17 +130,19 @@ struct DetachedWindow: View {
 /// Lets a tab be dragged out into a window of its own, onto another window, or along the row of tabs.
 struct TearOff: ViewModifier {
     let title: String
-    /// Where it was let go: on the screen, and in the window it came from.
+    /// Called along the way and at the end, with where it is: on the screen, and in the window it came from.
+    let moved: (NSPoint, CGPoint) -> Void
     let drop: (NSPoint, CGPoint) -> Void
     @State private var ghost: DragGhost?
 
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                .onChanged { _ in
+                .onChanged { drag in
                     guard let point = Self.pointer else { return }
                     if ghost == nil { ghost = DragGhost(title: title) }
                     ghost?.move(to: point)
+                    moved(point, drag.location)
                 }
                 .onEnded { drag in
                     ghost?.close()

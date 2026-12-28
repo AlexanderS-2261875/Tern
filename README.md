@@ -66,7 +66,7 @@ Open as many folders as you like with ⌘O; each one is a project with its own t
 
 ## Tab groups
 
-Put tabs that belong together, such as the slides, notes and code of one course, in a named group: right-click a tab, or press ⌃⌘G. Drag a tab onto a group to add it, and beside the group to take it out. Click the name of a group to fold its tabs away and again to bring them back; right-click it to rename it, change its color, or close all its tabs. Groups come back with their project the next time Tern starts.
+Put tabs that belong together, such as the slides, notes and code of one course, in a named group: drag one tab onto another and let go, right-click a tab, or press ⌃⌘G. Drag a tab onto a group to add it, and out of the group to take it out. Let go between two tabs to change the order; the name of a group can be dragged too, and takes its tabs along. Click the name of a group to fold its tabs away and again to bring them back; right-click it to rename it, change its color, or close all its tabs. Groups come back with their project the next time Tern starts.
 
 ## Unsaved changes
 

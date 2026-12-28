@@ -613,12 +613,19 @@ private struct FileIcon: View {
 
 private struct TabStrip: View {
     let model: AppModel
-    @State private var places = Places()
+    @State private var row = CGRect.zero
+    /// What is being dragged, and what letting go would do now.
+    @State private var dragged: UUID?
+    @State private var landing: Landing?
 
-    /// Where everything in the row is, for a dragged tab to land on. Not observed: nothing is drawn from it.
-    private final class Places {
-        var row = CGRect.zero
-        var items: [UUID: CGRect] = [:]
+    private struct Landing: Equatable {
+        enum Action: Equatable { case move(TabGroups<UUID>.Spot), merge(UUID) }
+        /// Where it shows: a line at one side of an item, or all of the item lit.
+        enum Mark { case before, after, whole }
+
+        let action: Action
+        let item: UUID
+        let mark: Mark
     }
 
     var body: some View {
@@ -628,17 +635,19 @@ private struct TabStrip: View {
                     ForEach(model.tabItems) { item in
                         Group {
                             switch item {
-                            case .label(let group, let count): GroupLabel(model: model, group: group, count: count)
+                            case .label(let group, let count): label(group, count)
                             case .tab(let document, let group): tab(document, in: group)
                             }
                         }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { places.items[item.id] = $0 }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.tabPlaces[item.id] = $0 }
+                        .opacity(dragged == item.id ? 0.45 : 1)
+                        .overlay { if let landing, landing.item == item.id { LandingMark(mark: landing.mark) } }
                         .id(item.id)
                     }
                 }
             }
             .scrollIndicators(.never)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { places.row = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
             .onChange(of: model.active?.id) { _, id in if let id { proxy.scrollTo(id) } }
         }
         .frame(height: 28)
@@ -652,7 +661,16 @@ private struct TabStrip: View {
         }
         .modifier(GroupLine(color: group?.color))
         .modifier(TearOff(title: document.name) { point, place in
-            model.workspace?.drop(document, from: model, at: point) { land(document, at: place) }
+            follow(document.id, to: isInRow(point) ? landing(of: document, at: place.x) : nil)
+        } drop: { point, place in
+            follow(nil, to: nil)
+            model.workspace?.drop(document, from: model, at: point) {
+                switch landing(of: document, at: place.x)?.action {
+                case .move(let spot): model.move(document, to: spot)
+                case .merge(let id): model.documents.first { $0.id == id }.map { model.merge(document, onto: $0) }
+                case nil: break
+                }
+            }
         })
         .contextMenu {
             TabGroupMenu(model: model, document: document)
@@ -664,17 +682,90 @@ private struct TabStrip: View {
         }
     }
 
-    /// A tab let go on a group joins it; anywhere else in the row it leaves its own.
-    private func land(_ document: Document, at place: CGPoint) {
-        // Only sideways counts: a hand rarely stays exactly on the row.
-        guard places.row.minX...places.row.maxX ~= place.x else { return }
-        let target = model.tabItems.first { item in places.items[item.id].map { $0.minX - 1...$0.maxX + 1 ~= place.x } ?? false }
-        let group: TabGroup? = switch target {
-        case .label(let group, _): group
-        case .tab(let other, let group): other === document ? model.group(of: document) : group
-        case nil: nil
+    private func label(_ group: TabGroup, _ count: Int) -> some View {
+        GroupLabel(model: model, group: group, count: count)
+            .modifier(TearOff(title: group.name) { point, place in
+                follow(group.id, to: isInRow(point) ? landing(of: group, at: place.x) : nil)
+            } drop: { point, place in
+                follow(nil, to: nil)
+                if isInRow(point), case .move(let spot) = landing(of: group, at: place.x)?.action { model.move(group, to: spot) }
+            })
+    }
+
+    // MARK: Dragging along the row
+
+    private func follow(_ id: UUID?, to place: Landing?) {
+        if dragged != id { dragged = id }
+        if landing != place { landing = place }
+    }
+
+    private func isInRow(_ point: NSPoint) -> Bool {
+        if case .stay = model.workspace?.target(at: point, from: model) { true } else { false }
+    }
+
+    /// The item under the pointer and how far along it the pointer is, from 0 to 1.
+    private func item(at x: CGFloat) -> (item: AppModel.TabItem, along: CGFloat)? {
+        for item in model.tabItems {
+            // Half the gap to its neighbors counts too.
+            if let place = model.tabPlaces[item.id], place.minX - 1...place.maxX + 1 ~= x { return (item, (x - place.minX) / max(1, place.width)) }
         }
-        if group?.id != model.group(of: document)?.id { model.move(document, to: group) }
+        return nil
+    }
+
+    /// Behind the last tab, where the row is empty.
+    private func end(at x: CGFloat) -> Landing? {
+        guard let last = model.tabItems.last, let place = model.tabPlaces[last.id], x > place.maxX, x <= row.maxX else { return nil }
+        return Landing(action: .move(.end), item: last.id, mark: .after)
+    }
+
+    /// In the middle of another tab the two become a group; at its sides, and anywhere within a group, the tab goes in between.
+    private func landing(of document: Document, at x: CGFloat) -> Landing? {
+        guard row.minX...row.maxX ~= x else { return nil }
+        guard let (item, along) = item(at: x) else { return end(at: x) }
+        switch item {
+        case .label(let group, _):
+            return along < 0.25 ? Landing(action: .move(.around(group.id, after: false)), item: group.id, mark: .before)
+                : Landing(action: .move(.into(group.id)), item: group.id, mark: .whole)
+        case .tab(let other, _) where other === document: return nil
+        case .tab(let other, nil) where 0.25...0.75 ~= along: return Landing(action: .merge(other.id), item: other.id, mark: .whole)
+        case .tab(let other, _): return Landing(action: .move(.beside(other.id, after: along >= 0.5)), item: other.id, mark: along >= 0.5 ? .after : .before)
+        }
+    }
+
+    /// A group goes between tabs and other groups, never into one.
+    private func landing(of group: TabGroup, at x: CGFloat) -> Landing? {
+        guard row.minX...row.maxX ~= x else { return nil }
+        guard let (item, along) = item(at: x) else { return end(at: x) }
+        let other: TabGroup
+        switch item {
+        case .tab(let document, nil): return Landing(action: .move(.beside(document.id, after: along >= 0.5)), item: document.id, mark: along >= 0.5 ? .after : .before)
+        case .tab(_, let holder?): other = holder
+        case .label(let holder, _): other = holder
+        }
+        guard other.id != group.id else { return nil }
+        let last = model.tabItems.last { if case .tab(_, let holder) = $0 { holder?.id == other.id } else { false } }?.id ?? other.id
+        guard let start = model.tabPlaces[other.id]?.minX, let stop = model.tabPlaces[last]?.maxX else { return nil }
+        let after = x >= (start + stop) / 2
+        return Landing(action: .move(.around(other.id, after: after)), item: after ? last : other.id, mark: after ? .after : .before)
+    }
+
+    /// Shows where a dragged tab will go.
+    private struct LandingMark: View {
+        let mark: Landing.Mark
+
+        var body: some View {
+            Group {
+                if mark == .whole {
+                    RoundedRectangle(cornerRadius: 7).fill(Paint.accent.opacity(0.18)).strokeBorder(Paint.accent, lineWidth: 1.5)
+                } else {
+                    Capsule().fill(Paint.accent).frame(width: 2.5, height: 22)
+                        .frame(maxWidth: .infinity, alignment: mark == .before ? .leading : .trailing)
+                        // In the middle of the gap, but at the ends of the row still within it.
+                        .padding(.horizontal, -1)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     /// The colored line under everything that belongs to a group.

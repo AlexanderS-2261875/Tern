@@ -115,6 +115,8 @@ final class AppModel {
     /// Where a new window should appear.
     @ObservationIgnored var spot: NSPoint?
     @ObservationIgnored var sidebarWidth: CGFloat = 0
+    /// Where each tab and group name is in the window, for a dragged one to land on.
+    @ObservationIgnored var tabPlaces: [UUID: CGRect] = [:]
 
     /// Shared by all windows.
     let python: PythonSupport
@@ -662,6 +664,18 @@ final class AppModel {
         arrange { groups, order in
             if let group { groups.add(document.id, to: group.id, order: &order) } else { groups.remove(document.id, order: &order) }
         }
+    }
+
+    func move(_ document: Document, to spot: TabGroups<UUID>.Spot) { arrange { $0.move(document.id, to: spot, order: &$1) } }
+
+    func move(_ group: TabGroup, to spot: TabGroups<UUID>.Spot) { arrange { $0.move(group: group.id, to: spot, order: &$1) } }
+
+    /// Makes a group of two tabs, one dropped on the other, and asks for its name. Escape keeps the one it got.
+    func merge(_ document: Document, onto other: Document) {
+        let taken = Set(groups.map(\.name))
+        let name = (1...).lazy.map { $0 == 1 ? "Group" : "Group \($0)" }.first { !taken.contains($0) }!
+        arrange { $0.insert(TabGroup(name: name, color: $0.nextColor), around: [other.id, document.id], order: &$1) }
+        prompt = group(of: other).map(Prompt.renameGroup)
     }
 
     func update(_ group: TabGroup, _ change: (inout TabGroup) -> Void) { arrange { groups, _ in groups.update(group.id, change) } }

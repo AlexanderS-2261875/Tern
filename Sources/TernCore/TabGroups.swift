@@ -21,6 +21,18 @@ public struct TabGroups<Tab: Hashable & Sendable>: Sendable, Equatable {
         case tab(Tab, TabGroup?)
     }
 
+    /// A place in the row to move something to.
+    public enum Spot: Sendable, Equatable {
+        /// Next to a tab, and in the same group as that tab.
+        case beside(Tab, after: Bool)
+        /// Next to a whole group, outside it.
+        case around(TabGroup.ID, after: Bool)
+        /// Behind the last tab of a group, in it.
+        case into(TabGroup.ID)
+        /// Behind everything, in no group.
+        case end
+    }
+
     public private(set) var all: [TabGroup] = []
     private var membership: [Tab: TabGroup.ID] = [:]
 
@@ -54,6 +66,47 @@ public struct TabGroups<Tab: Hashable & Sendable>: Sendable, Equatable {
         let end = order.lastIndex { membership[$0] == id }.map { $0 + 1 } ?? min(index, order.count)
         order.insert(tab, at: end)
         membership[tab] = id
+    }
+
+    /// Moves a tab, which joins or leaves a group by where it lands.
+    public mutating func move(_ tab: Tab, to spot: Spot, order: inout [Tab]) {
+        guard let index = order.firstIndex(of: tab) else { return }
+        var rest = order
+        rest.remove(at: index)
+        let target: (index: Int, group: TabGroup.ID?)
+        switch spot {
+        case .beside(let other, let after):
+            guard let place = rest.firstIndex(of: other) else { return }
+            target = (after ? place + 1 : place, membership[other])
+        case .around(let id, let after):
+            // Alone in this group, it stays where it is and only the group goes.
+            target = (edge(of: id, after: after, in: rest) ?? index, nil)
+        case .into(let id): return add(tab, to: id, order: &order)
+        case .end: target = (rest.count, nil)
+        }
+        rest.insert(tab, at: target.index)
+        order = rest
+        guard membership[tab] != target.group else { return }
+        forget(tab)
+        membership[tab] = target.group
+    }
+
+    /// Moves a group with all its tabs. It never ends up inside another one.
+    public mutating func move(group id: TabGroup.ID, to spot: Spot, order: inout [Tab]) {
+        let block = tabs(in: id, order: order), rest = order.filter { membership[$0] != id }
+        let index: Int?
+        switch spot {
+        case .beside(let other, let after):
+            if let group = membership[other] { index = edge(of: group, after: after, in: rest) } else { index = rest.firstIndex(of: other).map { after ? $0 + 1 : $0 } }
+        case .around(let other, let after): index = edge(of: other, after: after, in: rest)
+        case .into(let other): index = edge(of: other, after: true, in: rest)
+        case .end: index = rest.count
+        }
+        if let index { order = rest[..<index] + block + rest[index...] }
+    }
+
+    private func edge(of id: TabGroup.ID, after: Bool, in order: [Tab]) -> Int? {
+        after ? order.lastIndex { membership[$0] == id }.map { $0 + 1 } : order.firstIndex { membership[$0] == id }
     }
 
     /// Takes a tab out of its group and puts it right behind it.

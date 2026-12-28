@@ -1042,41 +1042,58 @@ enum SmokeTest {
 
         // Real drags, along the row of tabs.
         guard let window = model.window, let content = window.contentView else { return check("has a window", false) }
-        func drag(_ from: CGFloat, _ to: CGFloat) async {
-            let y = content.bounds.height - 26
-            func post(_ type: NSEvent.EventType, _ x: CGFloat) {
-                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
-            }
-            post(.leftMouseDown, from)
+        func post(_ type: NSEvent.EventType, _ x: CGFloat) {
+            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: content.bounds.height - 26), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+        }
+        /// A point along a tab or the name of a group, from 0 at its left to 1 at its right.
+        func at(_ id: UUID?, _ along: CGFloat) -> CGFloat { id.flatMap { model.tabPlaces[$0] }.map { $0.minX + $0.width * along } ?? 0 }
+        func drag(_ from: UUID?, to: CGFloat, picture: String? = nil) async {
+            let start = at(from, 0.4)
+            post(.leftMouseDown, start)
             await pause(100)
             for step in 1...8 {
-                post(.leftMouseDragged, from + (to - from) * CGFloat(step) / 8)
+                post(.leftMouseDragged, start + (to - start) * CGFloat(step) / 8)
                 await pause(40)
             }
+            if let picture { await shot(picture, shots) }
             post(.leftMouseUp, to)
             await pause(600)
         }
-        // The row starts beside the sidebar; the first thing in it is the label of the first group.
-        let start = model.sidebarWidth + 12
-        let label = start + 30, firstTab = start + 130
-        await drag(firstTab, start + 560)
-        check("dragged beside its group, a tab leaves it", model.group(of: graphs) == nil && model.groups.map(\.name) == ["Calculus"], names())
-        model.submit(.newGroup(graphs), "Algorithms")
-        model.move(sorting, to: model.group(of: graphs))
+        func groupNames() -> [String?] { model.documents.map { model.group(of: $0)?.name } }
+        func id(_ name: String) -> UUID? { model.groups.first { $0.name == name }?.id }
+
+        await drag(graphs.id, to: at(todo.id, 1) + 60)
+        check("dragged behind everything, a tab leaves its group", names() == ["sorting.py", "limits.md", "todo.txt", "graphs.md"] && groupNames() == [nil, "Calculus", nil, nil], names())
+        await drag(graphs.id, to: at(sorting.id, 0.1), picture: "16e-drag-between")
+        check("let go between tabs, it moves there", names() == ["graphs.md", "sorting.py", "limits.md", "todo.txt"] && model.groups.count == 1, names())
+        await drag(sorting.id, to: at(graphs.id, 0.5), picture: "16f-drag-merge")
+        check("let go on a tab, the two become a group", names() == ["graphs.md", "sorting.py", "limits.md", "todo.txt"] && groupNames() == ["Group", "Group", "Calculus", nil], groupNames())
+        if case .renameGroup(let group) = model.prompt { check("and it asks for a name", group.name == "Group") } else { check("and it asks for a name", false) }
+        let field = window.firstResponder as? NSTextView
+        check("with the old one selected", field?.string == "Group" && field?.selectedRange().length == 5, field?.selectedRange() ?? "no field")
+        await shot("16g-merged", shots)
+        model.prompt = nil
+        model.submit(.renameGroup(model.group(of: graphs)!), "Algorithms")
         await pause(300)
-        check("a tab joins a group behind its tabs", names() == ["graphs.md", "sorting.py", "limits.md", "todo.txt"], names())
-        model.move(graphs, to: nil)
+        await drag(graphs.id, to: at(sorting.id, 0.9))
+        check("tabs change places within a group", names() == ["sorting.py", "graphs.md", "limits.md", "todo.txt"] && groupNames() == ["Algorithms", "Algorithms", "Calculus", nil], names())
+        await drag(todo.id, to: at(id("Calculus"), 0.6))
+        check("dragged onto the name, a tab joins", groupNames().last == "Calculus", groupNames())
+        await drag(todo.id, to: at(id("Algorithms"), 0.1))
+        check("dragged before a group, it stays outside", names().first == "todo.txt" && groupNames().first == .some(nil), names())
+        await drag(id("Calculus"), to: at(todo.id, 0.2))
+        check("a group moves with its tabs", names() == ["limits.md", "todo.txt", "sorting.py", "graphs.md"] && groupNames() == ["Calculus", nil, "Algorithms", "Algorithms"], names())
+        await drag(id("Calculus"), to: at(sorting.id, 0.9))
+        check("a group does not go into another", names() == ["todo.txt", "limits.md", "sorting.py", "graphs.md"] || names() == ["todo.txt", "sorting.py", "graphs.md", "limits.md"], names())
+        check("dragging folds nothing", model.groups.allSatisfy { !$0.isCollapsed })
+        model.move(model.group(of: limits)!, to: .end)
+        model.move(todo, to: .end)
         await pause(300)
-        check("a tab leaves behind its group", names() == ["sorting.py", "graphs.md", "limits.md", "todo.txt"], names())
-        await drag(start + 230, label)
-        check("dragged onto the label, a tab joins", model.group(of: graphs)?.name == "Algorithms" && names().prefix(2) == ["sorting.py", "graphs.md"], names())
+        check("back in order", names() == ["sorting.py", "graphs.md", "limits.md", "todo.txt"], names())
 
         model.activate(todo)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: label, y: content.bounds.height - 26), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
-        }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { post(type, at(id("Algorithms"), 0.5)) }
         await pause(500)
         check("a click folds the group", model.group(of: graphs)?.isCollapsed == true && model.tabItems.compactMap(\.document?.name) == ["limits.md", "todo.txt"])
         await shot("16c-group-folded", shots)
