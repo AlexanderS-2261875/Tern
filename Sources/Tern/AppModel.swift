@@ -115,8 +115,12 @@ final class AppModel {
     /// Where a new window should appear.
     @ObservationIgnored var spot: NSPoint?
     @ObservationIgnored var sidebarWidth: CGFloat = 0
-    /// Whether the window fills the screen, where it has no buttons and no title bar.
+    /// Whether the window fills the screen, where it has no title bar and draws its own buttons.
     var isFullScreen = false
+    /// How far the menu bar reaches over the top of the window in full screen.
+    var menuBarOverlap: CGFloat = 0
+    /// Where macOS had the window buttons before full screen, from the top left.
+    @ObservationIgnored var buttonPlaces: [CGRect] = []
     /// Where each tab and group name is in the window, for a dragged one to land on.
     @ObservationIgnored var tabPlaces: [UUID: CGRect] = [:]
 

@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Carbon.HIToolbox
 import AVFoundation
 import PDFKit
 import WebKit
@@ -1066,17 +1067,118 @@ enum SmokeTest {
         check("the tabs are at the top", place.minY >= 0 && place.maxY < 60, place)
         // What a click on the first tab would reach.
         let middle = NSPoint(x: window.frame.minX + place.midX, y: window.frame.maxY - place.midY)
-        check("a click reaches the tabs", NSWindow.windowNumber(at: middle, belowWindowWithWindowNumber: 0) == window.windowNumber)
+        let hit = NSWindow.windowNumber(at: middle, belowWindowWithWindowNumber: 0)
+        check("a click reaches the tabs", hit == window.windowNumber, NSApp.window(withWindowNumber: hit).map { "\(type(of: $0)), clicks pass: \($0.ignoresMouseEvents)" } ?? "window \(hit) of another app: \((CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(hit)) as? [[String: Any]])?.first?[kCGWindowOwnerName as String] ?? "unknown")")
         NSApp.deactivate()
         await pause(400)
         NSApp.activate()
         await pause(800)
         check("nor after going to another app", !isCovered(model))
+        let buttons = FullScreenButtons.places(for: model)
+        check("the window buttons are in the row", model.buttonPlaces.count == 3 && buttons.allSatisfy { $0.minX > 0 && $0.maxX < 90 && $0.minY > 0 && $0.maxY < 52 }, buttons)
+        // The word macOS sends when the pointer is at the top edge.
+        func menuBar(_ kind: Int) {
+            var event: EventRef?
+            CreateEvent(nil, OSType(kEventClassMenu), UInt32(kind), 0, EventAttributes(kEventAttributeNone), &event)
+            if let event { SendEventToEventTarget(event, GetApplicationEventTarget()) }
+        }
+        menuBar(kEventMenuBarShown)
+        check("hears of the menu bar", MenuBarWatch.isShown)
+        if CGPreflightPostEventAccess(), let home = CGEvent(source: nil)?.location {
+            // The real pointer, if this may move it: macOS then fills the strip of the title bar.
+            func move(_ y: CGFloat) async {
+                for step in 0..<8 {
+                    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 700 + step, y: Int(y)), mouseButton: .left)?.post(tap: .cghidEventTap)
+                    await pause(20)
+                }
+                await pause(1200)
+            }
+            await move(300)
+            await move(0)
+            let strip = window.standardWindowButton(.closeButton)?.window
+            check("nothing slides in with the menu bar", MenuBarWatch.isShown && strip !== window && strip?.contentView?.isHidden == true)
+            await move(300)
+            CGWarpMouseCursorPosition(home)
+            menuBar(kEventMenuBarShown)
+        } else { print("     not allowed to move the pointer") }
+        // A screen with a notch has room for the menu bar above the window, so make as if this one has none.
+        model.menuBarOverlap = 24
+        await pause(600)
+        check("the tabs go below the menu bar", abs((model.tabPlaces[model.documents[0].id]?.minY ?? 0) - place.minY - 24) < 1)
+        await shot("18a-menu-bar", shots)
+        menuBar(kEventMenuBarHidden)
+        await pause(600)
+        check("and come back up", model.menuBarOverlap == 0 && abs((model.tabPlaces[model.documents[0].id]?.minY ?? 0) - place.minY) < 1, "\(model.menuBarOverlap) \(model.tabPlaces[model.documents[0].id] ?? .zero)")
         await shot("18-full-screen", shots)
+        /// A real click, at a place from the top left of the window.
+        func click(_ point: CGPoint) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: point.x, y: window.frame.height - point.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(event, atStart: false) }
+            }
+            await pause(1200)
+        }
+        let lights = buttons
+        let sidebarButton = CGPoint(x: lights[2].maxX + 26, y: lights[2].midY)
+        await click(sidebarButton)
+        let moved = model.tabPlaces[model.documents[0].id] ?? .zero
+        check("its button hides the sidebar, and the tabs move up", moved.minX < place.minX && moved.minX > sidebarButton.x + 14, moved)
+        await click(sidebarButton)
+        check("and shows it again", abs((model.tabPlaces[model.documents[0].id]?.minX ?? 0) - place.minX) < 1)
+        await click(CGPoint(x: lights[2].midX, y: lights[2].midY))
+        await pause(1500)
+        check("the green button leaves full screen", !window.styleMask.contains(.fullScreen))
         await fill(window, false)
         check("the title bar is back", window.standardWindowButton(.closeButton)?.window === window && window.standardWindowButton(.closeButton)?.isHiddenOrHasHiddenAncestor == false)
         check("the tabs return to their place", !window.styleMask.contains(.fullScreen) && model.tabPlaces[model.documents[0].id]?.minY == before, model.tabPlaces[model.documents[0].id] ?? .zero)
         await shot("18b-back", shots)
+
+        // Half a screen, as beside another app.
+        let paper = folder.appending(path: "paper.pdf").standardizedFileURL, book = folder.appending(path: "book.ipynb").standardizedFileURL
+        var box = CGRect(x: 0, y: 0, width: 400, height: 560)
+        if let pdf = CGContext(paper as CFURL, mediaBox: &box, nil) {
+            for _ in 0..<3 { pdf.beginPDFPage(nil); pdf.fill(CGRect(x: 40, y: 400, width: 300, height: 12)); pdf.endPDFPage() }
+            pdf.closePDF()
+        }
+        try? #"{"cells":[{"cell_type":"code","execution_count":null,"id":"a","metadata":{},"outputs":[],"source":["1+1"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#.write(to: book, atomically: true, encoding: .utf8)
+        let normal = window.frame
+        func splits(_ view: NSView) -> [NSSplitView] { (view as? NSSplitView).map { [$0] } ?? view.subviews.flatMap(splits) }
+        /// Whether everything is inside the window. What does not fit is cut off at both sides.
+        func fits() -> Bool {
+            guard let split = window.contentView.flatMap({ splits($0).first }) else { return false }
+            let frame = split.convert(split.bounds, to: nil)
+            let pane = model.active?.pdf?.pane.view.convert(model.active?.pdf?.pane.view.bounds ?? .zero, to: nil) ?? .zero
+            let isInside = frame.minX > -1 && frame.maxX < window.frame.width + 1 && pane.minX > -1 && pane.maxX < window.frame.width + 1
+            if !isInside { print("     window \(window.frame.width) split \(frame) pane \(pane)") }
+            return isInside
+        }
+        func showsSidebar() -> Bool {
+            guard let split = window.contentView.flatMap({ splits($0).first }), let side = split.arrangedSubviews.first else { return false }
+            return !split.isSubviewCollapsed(side) && !side.isHidden && side.convert(side.bounds, to: nil).maxX > 100
+        }
+        for (name, file) in [("pdf", paper), ("notebook", book)] {
+            model.open(file)
+            for width in [1180, 750, 640] {
+                window.setFrame(NSRect(x: 60, y: 120, width: width, height: 760), display: true)
+                await pause(900)
+                check("a \(name) fits in \(width)", window.frame.width == CGFloat(width) && fits(), window.frame.width)
+                check(width < 820 ? "without the sidebar" : "with the sidebar", showsSidebar() == (width >= 820), model.tabPlaces[model.documents[0].id] ?? .zero)
+                let front = model.active.flatMap { model.tabPlaces[$0.id] } ?? .zero
+                check("the tab in front is in sight", front.minX > 0 && front.maxX < CGFloat(width) - 100, front)
+                await shot("18c-\(name)-\(width)", shots)
+            }
+        }
+        // The sidebar on purpose, in the narrowest window.
+        model.open(paper)
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        await pause(400)
+        NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
+        await pause(1200)
+        check("a pdf fits beside the sidebar in 640", showsSidebar() && fits(), model.tabPlaces[model.documents[0].id] ?? .zero)
+        await shot("18d-pdf-sidebar-640", shots)
+        window.setFrame(normal, display: true)
+        await pause(600)
 
         model.workspace?.moveToNewWindow(model.documents[1], at: NSPoint(x: 500, y: 700))
         await pause(1500)
@@ -1596,7 +1698,7 @@ enum SmokeTest {
             }
             viewer.choose(.highlight)
             viewer.toggleDark()
-            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 2)
+            check("dark pages filter the pane, not the file", viewer.pane.contentFilters.count == 3)
             if let view = other?.window?.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 await pause(500)
                 view.cacheDisplay(in: view.bounds, to: bitmap)

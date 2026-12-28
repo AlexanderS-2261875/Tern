@@ -361,8 +361,23 @@ final class PDFPane: NSView {
     static let lookChanged = Notification.Name("TernPDFLookChanged")
     private var isDark = false
 
+    /// What a white page and black ink become on dark pages: #24262B, close to the app's dark panels, and #E8E8E8.
+    /// In linear light, which is what the filters work in.
+    private static let darkPaper = (red: 0.0176, green: 0.0194, blue: 0.0242), darkInk = 0.807
+
+    /// Squeezes black to white into dark paper to ink.
+    private static var softening: CIFilter {
+        CIFilter(name: "CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: darkInk - darkPaper.red, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: darkInk - darkPaper.green, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: darkInk - darkPaper.blue, w: 0),
+            "inputBiasVector": CIVector(x: darkPaper.red, y: darkPaper.green, z: darkPaper.blue, w: 0),
+        ])!
+    }
+
     /// Dark pages: everything under this view is inverted as it is drawn, and the hues turned back so
-    /// colors stay themselves. What is drawn is not changed, so saved marks keep their real colors.
+    /// colors stay themselves. The result is then lifted off black: a white page becomes a dark gray and
+    /// black ink a soft white, which leaves dark colors room to show. What is drawn is not changed, so saved marks keep their real colors.
     @objc private func refreshLook() {
         let dark = Preferences.shared.pdfDark
         wantsLayer = true
@@ -370,11 +385,11 @@ final class PDFPane: NSView {
             isDark = dark
             let invert = CIFilter(name: "CIColorInvert")!
             let hue = CIFilter(name: "CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])!
-            contentFilters = dark ? [invert, hue] : []
+            contentFilters = dark ? [invert, hue, Self.softening] : []
         }
         // The space around the pages is inverted too, so it starts out the other way.
-        view.backgroundColor = dark ? NSColor(white: 0.88, alpha: 1) : Theme.panel
-        thumbnails.backgroundColor = dark ? NSColor(white: 0.9, alpha: 1) : Theme.background
+        view.backgroundColor = dark ? NSColor(white: 0.985, alpha: 1) : Theme.panel
+        thumbnails.backgroundColor = dark ? NSColor(white: 0.99, alpha: 1) : Theme.background
     }
 
     override func layout() {
@@ -853,18 +868,35 @@ struct PDFToolbar: View {
     @Bindable var viewer: PDFViewer
     @FocusState private var isSearching: Bool
 
+    /// How much of the tools stands in the row; the rest folds into menus when the window is narrow.
+    private enum Room: CaseIterable { case all, drawingFolded, toolsFolded }
+
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(Room.allCases, id: \.self) { row($0) }
+        }
+        .frame(height: 34)
+        .onChange(of: viewer.searchRequests) { isSearching = true }
+    }
+
+    private func row(_ room: Room) -> some View {
         HStack(spacing: 2) {
-            button("sidebar.left", "Page Thumbnails", isOn: viewer.showsThumbnails) { viewer.showsThumbnails.toggle() }
+            button("rectangle.stack", "Page Thumbnails", isOn: viewer.showsThumbnails) { viewer.showsThumbnails.toggle() }
                 .disabled(viewer.pageCount < 2)
             divider
             Group {
-                ForEach(PDFViewer.Tool.allCases) { tool in
+                let shown: [PDFViewer.Tool] = switch room {
+                case .all: PDFViewer.Tool.allCases
+                case .drawingFolded: [.select, .highlight, .underline, .strikethrough]
+                case .toolsFolded: [.select]
+                }
+                ForEach(shown) { tool in
                     button(tool.symbol, tool.title, help: tool.help, isOn: viewer.tool == tool) { viewer.choose(tool) }
                     if tool == .select || tool == .strikethrough { divider }
                 }
+                if room != .all { toolMenu(PDFViewer.Tool.allCases.filter { !shown.contains($0) }) }
                 divider
-                colorMenu
+                if room == .all { colorMenu } else { foldedColors }
                 widthMenu
                 divider
                 button("arrow.uturn.backward", "Undo") { viewer.undo() }.disabled(!viewer.canUndo)
@@ -881,8 +913,49 @@ struct PDFToolbar: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
-        .frame(height: 34)
-        .onChange(of: viewer.searchRequests) { isSearching = true }
+    }
+
+    /// The tools that found no room, under the one in use.
+    private func toolMenu(_ tools: [PDFViewer.Tool]) -> some View {
+        let current = tools.first { $0 == viewer.tool }
+        return Menu {
+            ForEach(tools) { tool in
+                Toggle(isOn: Binding { viewer.tool == tool } set: { _ in viewer.choose(tool) }) { Label(tool.title, systemImage: tool.symbol) }
+            }
+        } label: {
+            Image(systemName: current?.symbol ?? "pencil.tip.crop.circle").font(.system(size: 13)).frame(width: 26, height: 24)
+                .foregroundStyle(current == nil ? Paint.secondary : Paint.accent)
+                .background(current == nil ? .clear : Paint.selected, in: .rect(cornerRadius: 6))
+                .contentShape(.rect)
+                .modifier(HoverLift(plate: true))
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More tools")
+        .accessibilityLabel(current?.title ?? "More tools")
+    }
+
+    private var foldedColors: some View {
+        let colors = usesMarkupColors ? PDFViewer.markupColors : PDFViewer.inkColors
+        let chosen = usesMarkupColors ? viewer.markupColor : viewer.inkColor
+        return Menu {
+            ForEach(Array(colors.enumerated()), id: \.offset) { index, color in
+                Toggle(color.0, isOn: Binding { index == chosen } set: { _ in
+                    if usesMarkupColors { viewer.markupColor = index } else { viewer.inkColor = index }
+                })
+            }
+        } label: {
+            Circle().fill(Color(nsColor: colors[chosen].1)).frame(width: 14, height: 14)
+                .overlay { Circle().strokeBorder(Paint.strongBorder) }
+                .frame(width: 26, height: 24).contentShape(.rect)
+                .modifier(HoverLift(plate: true))
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Color")
+        .accessibilityLabel("Color, \(colors[chosen].0)")
     }
 
     private var divider: some View { Paint.border.frame(width: 1, height: 16).padding(.horizontal, 5) }
@@ -962,7 +1035,7 @@ struct PDFToolbar: View {
         .font(.system(size: 12))
         .padding(.horizontal, 8)
         .frame(height: 24)
-        .frame(minWidth: 90, maxWidth: 210)
+        .frame(minWidth: 90, idealWidth: 130, maxWidth: 210)
         .background(Paint.hover, in: .rect(cornerRadius: 6))
     }
 }
