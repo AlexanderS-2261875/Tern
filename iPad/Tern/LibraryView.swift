@@ -4,8 +4,17 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Bindable var library: Library
     @State private var reader: Reader?
-    @State private var columns = NavigationSplitViewVisibility.all
+    /// Hidden on the start screen, which has the folders itself.
+    @State private var columns = NavigationSplitViewVisibility.detailOnly
+    /// The folders gone into in the sidebar.
+    @State private var path: [Library.Item] = []
+    @State private var recent: [Library.Item] = []
     @State private var isChoosing = false
+    /// The PDF that was open before, while the last of what was written is kept.
+    @State private var closing: Task<Void, Never>?
+    @State private var isSyncing = false
+    @State private var problem: String?
+    private let drafts = Drafts.shared
     @State private var query = ""
     @State private var found: [Library.Item] = []
     @Environment(\.scenePhase) private var phase
@@ -17,41 +26,98 @@ struct LibraryView: View {
             NavigationStack {
                 if let reader {
                     ReaderView(reader: reader).id(reader.url)
+                } else if let root = library.root, path.isEmpty {
+                    StartView(root: root, changes: library.changes, recent: recent, choose: { isChoosing = true }, open: open) { folder in
+                        path = [folder]
+                        columns = .all
+                    }
+                    .toolbar { syncButton }
+                } else if library.root == nil {
+                    ConnectView { isChoosing = true }
                 } else {
-                    ContentUnavailableView("Choose a PDF", systemImage: "pencil.and.scribble", description: Text("What you write is saved into the PDF on your Mac."))
+                    ContentUnavailableView("Choose a PDF", systemImage: "pencil.and.scribble", description: Text("What you write goes to your Mac when you tap Sync."))
                 }
             }
         }
+        .task(id: [String(library.changes), library.root?.path ?? ""] + library.recent) {
+            guard let root = library.root else { return recent = [] }
+            let found = await Library.existing(library.recent, in: root)
+            if !Task.isCancelled { recent = found }
+        }
         .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
-            if case .success(let folder) = result { library.choose(folder) }
+            guard case .success(let folder) = result else { return }
+            showStart()
+            library.choose(folder)
+        }
+        .alert("Not everything is synced", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
+            Button("OK") {}
+        } message: {
+            Text("What you wrote is still on this iPad. \(problem ?? "")")
         }
         .onChange(of: phase) { _, phase in
             switch phase {
-            case .active: reader?.resume()
-            case .background: reader?.pause()
+            case .active:
+                library.watch()
+                reader?.resume()
+            case .background:
+                library.stopWatching()
+                reader?.pause()
             default: reader?.saveSoon(after: 0)
             }
         }
     }
 
+    private func putAway() {
+        guard let previous = reader else { return }
+        closing = Task { [closing] in
+            await closing?.value
+            await previous.close()
+        }
+    }
+
+    private func syncAll() {
+        isSyncing = true
+        Task {
+            await closing?.value
+            await reader?.sync()
+            problem = await drafts.syncAll(except: reader?.url) ?? reader?.problem
+            library.lookAgain()
+            isSyncing = false
+        }
+    }
+
+    /// For all PDFs with something new, also those that are closed.
+    @ViewBuilder private var syncButton: some View {
+        if isSyncing {
+            ProgressView().accessibilityLabel("Syncing")
+        } else if !drafts.names.isEmpty {
+            SyncButton(title: "Sync \(drafts.names.count) \(drafts.names.count == 1 ? "PDF" : "PDFs")", action: syncAll)
+        }
+    }
+
+    private func showStart() {
+        putAway()
+        reader = nil
+        path = []
+        columns = .detailOnly
+    }
+
     private func open(_ url: URL) {
         columns = .detailOnly
         guard url != reader?.url else { return }
-        let previous = reader
-        Task { await previous?.close() }
+        putAway()
         library.opened(url)
-        reader = Reader(url: url, path: library.path(of: url))
+        reader = Reader(url: url, path: library.path(of: url), after: closing)
     }
 
     @ViewBuilder private var sidebar: some View {
         if let root = library.root {
-            NavigationStack {
-                FolderList(folder: root, current: reader?.url, open: open) {
-                    if query.isEmpty, !library.recent.isEmpty {
+            NavigationStack(path: $path) {
+                FolderList(folder: root, changes: library.changes, current: reader?.url, choose: { isChoosing = true }, open: open) {
+                    if query.isEmpty, !recent.isEmpty {
                         Section("Recent") {
-                            ForEach(library.recent, id: \.self) { path in
-                                let url = root.appending(path: path)
-                                PDFRow(item: .init(url: url, isFolder: false, isDownloaded: true), detail: url.deletingLastPathComponent().lastPathComponent, isOpen: url == reader?.url) { open(url) }
+                            ForEach(recent) { item in
+                                PDFRow(item: item, detail: item.url.deletingLastPathComponent().lastPathComponent, isOpen: item.url == reader?.url) { open(item.url) }
                             }
                         }
                     }
@@ -74,33 +140,37 @@ struct LibraryView: View {
                     if !Task.isCancelled { found = result }
                 }
                 .toolbar {
+                    syncButton
+                    Button("Start Screen", systemImage: "house", action: showStart)
                     Menu("More", systemImage: "ellipsis") {
                         Button("Choose Another Folder…", systemImage: "folder") { isChoosing = true }
                     }
                 }
                 .navigationDestination(for: Library.Item.self) { item in
-                    FolderList(folder: item.url, current: reader?.url, open: open) {}.navigationTitle(item.name)
+                    FolderList(folder: item.url, changes: library.changes, current: reader?.url, choose: { isChoosing = true }, open: open) {}
+                        .navigationTitle(item.name)
+                        .toolbar {
+                            syncButton
+                            Button("Start Screen", systemImage: "house", action: showStart)
+                        }
                 }
             }
         } else {
-            ContentUnavailableView {
-                Label("Your PDFs from the Mac", systemImage: "folder")
-            } description: {
-                Text("On the Mac, choose File › iPad in Tern and pick a folder. Then choose the Tern folder in iCloud Drive here.")
-            } actions: {
-                Button("Choose Folder…") { isChoosing = true }.buttonStyle(.borderedProminent)
-            }
+            ContentUnavailableView("No Folder Yet", systemImage: "folder", description: Text("Choose the Tern folder first."))
         }
     }
 }
 
 private struct FolderList<Header: View>: View {
     let folder: URL
+    /// Changes when something in the library did.
+    let changes: Int
     let current: URL?
+    let choose: () -> Void
     let open: (URL) -> Void
     @ViewBuilder let header: Header
     @State private var items: [Library.Item]?
-    @Environment(\.scenePhase) private var phase
+    @State private var problem: String?
 
     var body: some View {
         List {
@@ -116,11 +186,25 @@ private struct FolderList<Header: View>: View {
             }
         }
         .overlay {
-            if items == nil { ProgressView() } else if items?.isEmpty == true { ContentUnavailableView("No PDFs yet", systemImage: "doc", description: Text("They appear here once the Mac has copied them to iCloud Drive.")) }
+            if let problem {
+                note("Could not read “\(folder.lastPathComponent)”", "exclamationmark.triangle", problem)
+            } else if items == nil {
+                ProgressView()
+            } else if items?.isEmpty == true {
+                note("No PDFs in “\(folder.lastPathComponent)”", "doc", "They appear here by themselves once iCloud has brought them. This should be the Tern folder in iCloud Drive.")
+            }
         }
-        .refreshable { items = await Library.contents(of: folder) }
-        .task(id: phase) { if phase == .active || items == nil { items = await Library.contents(of: folder) } }
-        .task(id: folder) { items = await Library.contents(of: folder) }
+        .following(folder, changes, items: $items, problem: $problem)
+    }
+
+    private func note(_ title: String, _ symbol: String, _ text: String) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: symbol)
+        } description: {
+            Text(text)
+        } actions: {
+            Button("Choose Another Folder…", action: choose)
+        }
     }
 }
 
@@ -145,7 +229,10 @@ private struct PDFRow: View {
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
             } icon: { Image(systemName: "doc.richtext") }
-            if !item.isDownloaded {
+            if Drafts.shared.holds(item.url) {
+                Spacer()
+                Image(systemName: "icloud.and.arrow.up").foregroundStyle(.tint).accessibilityLabel("Not synced")
+            } else if !item.isDownloaded {
                 Spacer()
                 Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary).accessibilityLabel("In iCloud")
             }

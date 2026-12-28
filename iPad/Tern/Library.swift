@@ -16,7 +16,9 @@ final class Library {
     /// Paths below the root of the PDFs opened last, newest first.
     private(set) var recent: [String]
 
-    private static let (bookmarkKey, recentKey) = ("folder", "recent")
+    private static let (bookmarkKey, recentKey, isAboveKey) = ("folder", "recent", "folderIsAbove")
+    /// What the person chose and gave access to: the root, or the folder it is in.
+    @ObservationIgnored private var chosen: URL?
 
     init() {
         recent = UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
@@ -24,22 +26,59 @@ final class Library {
         // Lets a test work in a folder of its own.
         if let path = ProcessInfo.processInfo.environment["TERN_FOLDER"] {
             root = URL(filePath: path)
+            watch()
             return
         }
         #endif
         guard let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) else { return }
         var isStale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale), url.startAccessingSecurityScopedResource() else { return }
-        root = url
+        chosen = url
+        root = UserDefaults.standard.bool(forKey: Self.isAboveKey) ? url.appending(path: Self.name) : url
+        watch()
         if isStale { remember(url) }
     }
 
     func choose(_ folder: URL) {
         guard folder.startAccessingSecurityScopedResource() else { return }
-        root?.stopAccessingSecurityScopedResource()
-        root = folder
+        stopWatching()
+        chosen?.stopAccessingSecurityScopedResource()
+        chosen = folder
+        // Someone who stops one step early, at iCloud Drive itself, still means the Tern folder in it.
+        let inside = folder.appending(path: Self.name)
+        let isAbove = folder.lastPathComponent != Self.name && FileManager.default.fileExists(atPath: inside.path)
+        root = isAbove ? inside : folder
+        UserDefaults.standard.set(isAbove, forKey: Self.isAboveKey)
+        watch()
         remember(folder)
     }
+
+    // MARK: Watching
+
+    /// Goes up when something in the folder changed, for the lists to look again.
+    private(set) var changes = 0
+    @ObservationIgnored private var watcher: FolderWatcher?
+
+    /// Tells iCloud that the folder is being looked at, so what the Mac adds arrives while it is.
+    func watch() {
+        stopWatching()
+        guard let root else { return }
+        let watcher = FolderWatcher(root) { [weak self] in Task { @MainActor in self?.changes += 1 } }
+        NSFileCoordinator.addFilePresenter(watcher)
+        self.watcher = watcher
+        changes += 1
+    }
+
+    func lookAgain() { changes += 1 }
+
+    /// An app in the background must not hold up others that write in the folder.
+    func stopWatching() {
+        if let watcher { NSFileCoordinator.removeFilePresenter(watcher) }
+        watcher = nil
+    }
+
+    /// What the Mac calls its folder in iCloud Drive.
+    private static let name = "Tern"
 
     private func remember(_ folder: URL) {
         if let bookmark = try? folder.bookmarkData() { UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey) }
@@ -57,19 +96,34 @@ final class Library {
         UserDefaults.standard.set(recent, forKey: Self.recentKey)
     }
 
+    /// The PDFs opened last that are still there.
+    nonisolated static func existing(_ paths: [String], in root: URL) async -> [Item] {
+        await Task.detached {
+            paths.compactMap { path in
+                let url = root.appending(path: path), files = FileManager.default
+                let isHere = files.fileExists(atPath: url.path)
+                let stub = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
+                return isHere || files.fileExists(atPath: stub.path) ? Item(url: url, isFolder: false, isDownloaded: isHere) : nil
+            }
+        }.value
+    }
+
     // MARK: Listing
 
     /// Folders first, then PDFs, each by name.
-    nonisolated static func contents(of folder: URL) async -> [Item] {
-        await Task.detached {
-            var result: [Item] = []
+    nonisolated static func contents(of folder: URL) async throws -> [Item] {
+        try await Task.detached {
+            var result: Result<[Item], Error> = .success([])
             var problem: NSError?
             // Coordinated, so that iCloud fills in a folder it has not brought to this iPad yet.
             NSFileCoordinator().coordinate(readingItemAt: folder, options: .withoutChanges, error: &problem) { place in
-                let found = (try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: [.isDirectoryKey, .ubiquitousItemDownloadingStatusKey])) ?? []
-                result = found.compactMap { item($0, in: folder) }
+                result = Result {
+                    try FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: [.isDirectoryKey, .ubiquitousItemDownloadingStatusKey])
+                        .compactMap { item($0, in: folder) }
+                }
             }
-            return result.sorted { $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            if let problem { throw problem }
+            return try result.get().sorted { $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }.value
     }
 
@@ -102,4 +156,22 @@ final class Library {
         let status = values?.ubiquitousItemDownloadingStatus
         return Item(url: folder.appending(path: name), isFolder: false, isDownloaded: status == nil || status != .notDownloaded)
     }
+}
+
+/// Hears of changes anywhere in a folder, also those iCloud brings.
+private nonisolated final class FolderWatcher: NSObject, NSFilePresenter {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let changed: @Sendable () -> Void
+
+    init(_ folder: URL, changed: @escaping @Sendable () -> Void) {
+        (presentedItemURL, self.changed) = (folder, changed)
+        super.init()
+        presentedItemOperationQueue.maxConcurrentOperationCount = 1
+    }
+
+    func presentedItemDidChange() { changed() }
+    func presentedSubitemDidChange(at url: URL) { changed() }
+    func presentedSubitemDidAppear(at url: URL) { changed() }
+    func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { changed() }
 }

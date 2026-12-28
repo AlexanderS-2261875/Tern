@@ -13,7 +13,7 @@ let package = Package(
         .target(name: "TernInk"),
         .executableTarget(
             name: "Tern",
-            dependencies: ["TernCore"],
+            dependencies: ["TernCore", "TernInk"],
             swiftSettings: [
                 .defaultIsolation(MainActor.self),
                 .enableUpcomingFeature("NonisolatedNonsendingByDefault"),

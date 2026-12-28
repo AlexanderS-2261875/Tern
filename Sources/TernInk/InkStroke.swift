@@ -122,9 +122,28 @@ public struct InkStroke: Identifiable, Equatable, Sendable {
         return result
     }
 
+    /// How wide PencilKit draws a pen of some size, as measured: a size of 2.8 gives a line of 1.6, one of 5 a line of 6.
+    private static func penWidth(_ point: Point) -> CGFloat { max(0.3, 2 * CGFloat(max(point.width, point.height)) - 4) }
+
+    /// The marker's tip is an ellipse that lies along the direction the Pencil points in: wide across it, thin along it.
+    private static let tip: (long: CGFloat, short: CGFloat) = (1.34, 0.48)
+
+    private static func markerWidth(_ point: Point, dx: Float, dy: Float) -> CGFloat {
+        // The angle is that of the canvas, which counts down where the page counts up.
+        let between = CGFloat(atan2(-dy, dx) - point.angle)
+        return CGFloat(max(point.width, point.height)) * hypot(tip.long * sin(between), tip.short * cos(between))
+    }
+
     var averageWidth: CGFloat {
-        guard !points.isEmpty else { return 1 }
-        return max(0.3, CGFloat(points.reduce(0) { $0 + max($1.width, $1.height) } / Float(points.count)))
+        guard isMarker else { return points.isEmpty ? 1 : points.reduce(0) { $0 + Self.penWidth($1) } / CGFloat(points.count) }
+        var (sum, length): (CGFloat, CGFloat) = (0, 0)
+        for (from, to) in zip(points, points.dropFirst()) {
+            let (dx, dy) = (to.x - from.x, to.y - from.y)
+            let step = CGFloat(hypot(dx, dy))
+            sum += Self.markerWidth(from, dx: dx, dy: dy) * step
+            length += step
+        }
+        return length > 0 ? max(0.3, sum / length) : CGFloat(points.first.map { max($0.width, $0.height) } ?? 1)
     }
 
     /// Everything the ink covers.
@@ -132,8 +151,8 @@ public struct InkStroke: Identifiable, Equatable, Sendable {
         guard let first = points.first else { return .zero }
         var box = CGRect(origin: first.location, size: .zero)
         for point in points { box = box.union(CGRect(origin: point.location, size: .zero)) }
-        let widest = CGFloat(points.map { max($0.width, $0.height) }.max() ?? 1)
-        let margin = widest / 2 * (isMarker ? 1.25 : 1) + 1
+        let widest = points.map { isMarker ? CGFloat(max($0.width, $0.height)) * Self.tip.long : Self.penWidth($0) }.max() ?? 1
+        let margin = widest / 2 + 1
         return box.insetBy(dx: -margin, dy: -margin)
     }
 
@@ -154,14 +173,14 @@ public struct InkStroke: Identifiable, Equatable, Sendable {
             // The flat tip of PencilKit's marker.
             context.setLineCap(.butt)
         }
-        func width(_ point: Point) -> CGFloat { max(0.2, CGFloat(max(point.width, point.height))) }
+        let width = Self.penWidth
         if outline.count == 1 {
-            let size = width(first)
+            let size = isMarker ? averageWidth : width(first)
             return context.fillEllipse(in: CGRect(x: first.location.x - size / 2, y: first.location.y - size / 2, width: size, height: size))
         }
         if isMarker {
             // One line: pieces laid over each other would show where they overlap.
-            context.setLineWidth(averageWidth * 1.25)
+            context.setLineWidth(averageWidth)
             context.addLines(between: outline.map(\.location))
             return context.strokePath()
         }

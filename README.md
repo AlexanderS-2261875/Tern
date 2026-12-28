@@ -200,10 +200,14 @@ Tern for iPad is for writing on PDFs with the Apple Pencil. The handwriting is s
 the Mac where it already was.
 
 1. On the Mac, choose File > iPad and a folder. Tern copies its PDFs, and nothing else, to a Tern folder in iCloud Drive
-2. On the iPad, choose that Tern folder in iCloud Drive, once
-3. Write. It saves by itself, and the Mac puts it into the original as soon as iCloud has brought it over
+2. On the iPad, choose that Tern folder in iCloud Drive. iPadOS asks this once; after that Tern starts with your folders and the PDF you were in
+3. Write, and tap Sync when it should go to the Mac. Until then it is kept on the iPad, also when you close the app. The start
+   screen syncs all PDFs at once. The Mac puts it into the original as soon as iCloud has brought it over
 
 - Pens, a highlighter, an eraser, a lasso and a ruler; ink stays sharp when you zoom in
+- The bar above the page has the tools of the Mac: highlight, underline, strike through, shapes, lines, arrows, text boxes,
+  notes and an eraser. With the arrow you select, move and delete marks, also those made on the Mac
+- The moon shows the pages light on dark, as on the Mac. The file and the colors of your ink do not change
 - Each stroke is an ordinary PDF annotation: Preview and other readers show it, and Tern on the Mac can move or erase it
 - Marks made on the Mac appear on the iPad. If a PDF changed on both before they could sync, the iPad’s version is kept beside
   yours as “name (iPad).pdf”

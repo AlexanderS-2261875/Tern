@@ -15,7 +15,7 @@ private func blank(pages: Int = 2) -> Data {
 
 /// Thin at the start, thick at the end.
 private func swelling(_ y: Float = 200) -> InkStroke {
-    InkStroke(color: SIMD4(0, 0, 1, 1), points: (0...20).map { .init(x: 50 + Float($0) * 10, y: y, width: 1 + Float($0) * 0.5, height: 1 + Float($0) * 0.5) })
+    InkStroke(color: SIMD4(0, 0, 1, 1), points: (0...20).map { .init(x: 50 + Float($0) * 10, y: y, width: 2.5 + Float($0) * 0.4, height: 2.5 + Float($0) * 0.4) })
 }
 
 /// How many dark dots there are in a column of the page.
@@ -83,4 +83,36 @@ private func thickness(_ data: Data, x: Int) -> Int {
 @Test func damagedInkIsIgnored() {
     #expect(InkStroke(encoded: "AQ==") == nil)
     #expect(InkStroke(encoded: "not ink") == nil)
+}
+
+/// Sizes and widths as measured from PencilKit on an iPad.
+@Test(arguments: [(2.5, 1.0), (2.8, 1.6), (4, 4), (6, 8), (12, 20)]) func penIsAsWideAsOnTheIPad(size: Float, width: Double) throws {
+    let line = InkStroke(color: SIMD4(0, 0, 0, 1), points: (0...10).map { .init(x: 50 + Float($0) * 20, y: 200, width: size, height: size) })
+    #expect(abs(line.averageWidth - width) < 0.05)
+    // Two dots a point.
+    let dots = thickness(try InkFile.data(blank(), removing: [], adding: [0: [line]]), x: 150)
+    #expect(abs(Double(dots) - width * 2) <= 1.5, "\(dots)")
+}
+
+@Test(arguments: [(0.0, 6.7), (30, 11.4), (45, 14.3), (90, 18.8), (135, 14.7), (180, 6.7)]) func markerFollowsItsTip(degrees: Double, width: Double) {
+    let line = InkStroke(isMarker: true, color: SIMD4(1, 1, 0, 1), points: (0...10).map {
+        .init(x: 50 + Float($0) * 20, y: 200, width: 14, height: 14, angle: Float(degrees * .pi / 180))
+    })
+    #expect(abs(line.averageWidth - width) < 0.7, "\(line.averageWidth)")
+}
+
+/// Strokes from before are drawn anew, stay the same strokes, and are left alone after that.
+@Test func olderStrokesAreRedrawnOnce() throws {
+    let stroke = swelling()
+    let document = PDFDocument(data: try InkFile.data(blank(), removing: [], adding: [0: [stroke]]))!
+    #expect(InkFile.redrawn(document) == nil)
+    let annotation = document.page(at: 0)!.annotations[0]
+    annotation.removeValue(forAnnotationKey: InkFile.look)
+    annotation.bounds = annotation.bounds.offsetBy(dx: 0, dy: 30)
+    let old = PDFDocument(data: document.dataRepresentation()!)!
+    let new = PDFDocument(data: try #require(InkFile.redrawn(old)))!
+    let strokes = try #require(InkFile.strokes(in: new)[0])
+    #expect(strokes.map(\.id) == [stroke.id])
+    #expect(abs(strokes[0].points[0].y - 230) < 0.1)
+    #expect(InkFile.redrawn(new) == nil)
 }

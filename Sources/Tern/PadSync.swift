@@ -52,7 +52,7 @@ final class PadSync {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.prompt = "Keep on iPad"
+        panel.prompt = "Sync with iPad"
         panel.message = "Tern copies the PDFs in this folder to iCloud Drive, for the iPad to write on."
         if panel.runModal() == .OK, let folder = panel.url { ask(folder) }
     }
@@ -64,7 +64,7 @@ final class PadSync {
         }
         guard !holds(folder) else { return workspace.front.alert("“\(folder.lastPathComponent)” is on the iPad already", "Its PDFs are kept the same on both sides.") }
         guard !mirrors.contains(where: { Self.contains(folder, $0.source) }) else {
-            return workspace.front.alert("Part of “\(folder.lastPathComponent)” is on the iPad already", "Stop keeping that folder on the iPad first, then add this one.")
+            return workspace.front.alert("Part of “\(folder.lastPathComponent)” is on the iPad already", "Stop syncing that folder first, then add this one.")
         }
         guard !Self.contains(Self.cloud, folder), !Self.contains(folder, Self.cloud) else {
             return workspace.front.alert("That folder holds the iPad’s copies", "Choose the folder your PDFs are in.")
@@ -73,10 +73,10 @@ final class PadSync {
             let size = await Task.detached { PDFMirror.size(of: folder) }.value
             guard size.count > 0 else { return workspace.front.alert("No PDFs in “\(folder.lastPathComponent)”", "Choose a folder that has some.") }
             let alert = NSAlert()
-            alert.messageText = "Keep the PDFs in “\(folder.lastPathComponent)” on your iPad?"
+            alert.messageText = "Sync the PDFs in “\(folder.lastPathComponent)” with your iPad?"
             alert.informativeText = "Tern will copy \(size.count) \(size.count == 1 ? "PDF" : "PDFs") (\(Int64(size.bytes).formatted(.byteCount(style: .file)))) to the Tern folder in iCloud Drive. "
                 + "What you write on them on the iPad is saved into the files here. Other files are not copied."
-            alert.addButton(withTitle: "Keep on iPad")
+            alert.addButton(withTitle: "Sync with iPad")
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() == .alertFirstButtonReturn { add(folder) }
         }
@@ -195,15 +195,15 @@ struct PadMenu: View {
     var body: some View {
         Menu("iPad") {
             if let folder {
-                Button("Keep PDFs of “\(folder.lastPathComponent)” on iPad…") { pad.ask(folder) }.disabled(pad.holds(folder))
+                Button("Sync PDFs of “\(folder.lastPathComponent)” with iPad…") { pad.ask(folder) }.disabled(pad.holds(folder))
             }
-            Button("Keep Another Folder’s PDFs on iPad…") { pad.choose() }
+            Button("Sync a Folder’s PDFs with iPad…") { pad.choose() }
             if !pad.mirrors.isEmpty {
                 Divider()
                 ForEach(pad.mirrors, id: \.source) { mirror in
                     Menu("\(mirror.source.lastPathComponent), \(mirror.count) \(mirror.count == 1 ? "PDF" : "PDFs")") {
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([mirror.source]) }
-                        Button("Stop Keeping on iPad") { pad.remove(mirror) }
+                        Button("Stop Syncing") { pad.remove(mirror) }
                     }
                 }
                 Divider()

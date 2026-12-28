@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import PDFKit
 import SwiftUI
+import TernInk
 
 /// Reads and marks up one PDF. PDFKit draws the pages; the tools work on a layer above them.
 @Observable
@@ -117,7 +118,9 @@ final class PDFViewer {
     func load(_ url: URL? = nil) {
         if let url { self.url = url }
         let previous = pdf.map { _ in page }
-        let document = PDFDocument(url: self.url)
+        var document = PDFDocument(url: self.url)
+        // Shown as on the iPad; the file itself changes when it is saved.
+        if let data = document.flatMap(InkFile.redrawn) { document = PDFDocument(data: data) ?? document }
         pane.show(document)
         // Saving would drop a password or the owner's restrictions, so such files are read only.
         isProtected = document?.isEncrypted ?? false
@@ -218,6 +221,7 @@ final class PDFViewer {
 
     func remove(_ annotations: [(PDFAnnotation, PDFPage)], named name: String = "Delete") {
         guard !annotations.isEmpty else { return }
+        let annotations = annotations + annotations.compactMap { note, page in MarkFile.popup(of: note, on: page).map { ($0, page) } }
         for (annotation, page) in annotations { page.removeAnnotation(annotation) }
         pane.forget(annotations.map(\.0))
         register(name) { $0.add(annotations, named: name) }
@@ -745,9 +749,7 @@ final class MarkupLayer: NSView, NSTextFieldDelegate {
             var bounds = Self.enclosing(places)
             if bounds.width < 40 { bounds = NSRect(x: places[0].x, y: places[0].y - 20, width: 180, height: 22) }
             let annotation = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
-            annotation.font = .systemFont(ofSize: 13)
-            annotation.fontColor = color
-            annotation.color = .clear
+            MarkFile.setStyle(of: annotation, size: 13, color: color)
             type(into: annotation, on: start.page, isNew: true)
         case .note:
             let bounds = NSRect(x: places[0].x - 10, y: places[0].y - 10, width: 20, height: 20)

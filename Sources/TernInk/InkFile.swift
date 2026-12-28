@@ -18,6 +18,20 @@ public enum InkFile {
 
     static let key = PDFAnnotationKey(rawValue: "/TernInk")
 
+    /// Tells how a stroke was drawn into the file. Before the second way, pens came out much thicker than on the iPad.
+    static let look = PDFAnnotationKey(rawValue: "/TernLook")
+    static let currentLook = "2"
+
+    private static func isOutdated(_ annotation: PDFAnnotation) -> Bool { annotation.value(forAnnotationKey: look) as? String != currentLook }
+
+    /// The PDF with its older strokes drawn as they look on the iPad, or nothing when there are none.
+    public static func redrawn(_ document: PDFDocument) -> Data? {
+        guard !document.isEncrypted, !document.isLocked,
+              (0..<document.pageCount).contains(where: { document.page(at: $0)?.annotations.contains { $0.type == "Ink" && isOutdated($0) && stroke($0) != nil } == true }),
+              let data = document.dataRepresentation() else { return nil }
+        return try? self.data(data, removing: [], adding: [:])
+    }
+
     /// The strokes on each page, by page number from zero.
     public static func strokes(in document: PDFDocument) -> [Int: [InkStroke]] {
         var result: [Int: [InkStroke]] = [:]
@@ -39,7 +53,7 @@ public enum InkFile {
     }
 
     /// The same PDF with some strokes less and some more. Everything else in it stays, whoever put it there.
-    public static func data(_ data: Data, removing removed: Set<UUID>, adding added: [Int: [InkStroke]]) throws -> Data {
+    public static func data(_ data: Data, removing removed: Set<UUID>, adding added: [Int: [InkStroke]], marks: MarkFile.Changes = .init()) throws -> Data {
         guard let document = PDFDocument(data: data) else { throw Failure.unreadable }
         guard !document.isEncrypted else { throw Failure.locked }
         for index in 0..<document.pageCount {
@@ -47,11 +61,20 @@ public enum InkFile {
             var known: Set<UUID> = []
             for annotation in page.annotations {
                 guard let stroke = stroke(annotation) else { continue }
-                if removed.contains(stroke.id) { page.removeAnnotation(annotation) } else { known.insert(stroke.id) }
+                if removed.contains(stroke.id) {
+                    page.removeAnnotation(annotation)
+                    continue
+                }
+                known.insert(stroke.id)
+                if isOutdated(annotation) {
+                    page.removeAnnotation(annotation)
+                    page.addAnnotation(InkAnnotation(stroke))
+                }
             }
             for stroke in added[index] ?? [] where !known.contains(stroke.id) { page.addAnnotation(InkAnnotation(stroke)) }
         }
-        guard added.keys.allSatisfy({ $0 < document.pageCount }), let result = document.dataRepresentation() else { throw Failure.unwritable }
+        MarkFile.apply(marks, to: document)
+        guard added.keys.allSatisfy({ $0 < document.pageCount }), marks.added.keys.allSatisfy({ $0 < document.pageCount }), let result = document.dataRepresentation() else { throw Failure.unwritable }
         return result
     }
 
@@ -89,6 +112,7 @@ private final class InkAnnotation: PDFAnnotation {
         border.lineWidth = stroke.averageWidth
         self.border = border
         setValue(local.encoded, forAnnotationKey: InkFile.key)
+        setValue(InkFile.currentLook, forAnnotationKey: InkFile.look)
     }
 
     required init?(coder: NSCoder) { fatalError() }

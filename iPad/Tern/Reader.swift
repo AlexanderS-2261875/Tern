@@ -4,7 +4,8 @@ import PencilKit
 import TernInk
 import UIKit
 
-/// One open PDF: its pages, a canvas over each of them, and saving what was written into the file.
+/// One open PDF: its pages and a canvas over each of them. What is written is kept on this iPad, and goes into the
+/// file in iCloud when the person taps Sync.
 @Observable
 final class Reader: NSObject {
     enum State: Equatable { case loading, ready, failed(String) }
@@ -12,41 +13,62 @@ final class Reader: NSObject {
     let url: URL
     private(set) var state = State.loading
     private(set) var isProtected = false
+    /// Kept on this iPad.
     private(set) var isSaved = true
+    private(set) var isSyncing = false
+    /// What is not in iCloud yet.
+    private var draft: InkDraft?
+    var needsSync: Bool { draft != nil || !isSaved }
     private(set) var problem: String?
     private(set) var pageCount = 0
     var page = 1 { didSet { if state == .ready { UserDefaults.standard.set(page, forKey: pageKey) } } }
-    var isWriting = true { didSet { controller.writingChanged() } }
+    var isWriting: Bool { marks.tool == .write && !isProtected }
     private(set) var canUndo = false
     private(set) var canRedo = false
 
     @ObservationIgnored let undoManager = UndoManager()
+    @ObservationIgnored private(set) lazy var marks = Marks(reader: self)
     @ObservationIgnored private(set) lazy var controller = PagesController(reader: self)
     @ObservationIgnored private(set) var document: PDFDocument?
     @ObservationIgnored private let pageKey: String
     @ObservationIgnored private var sheets: [Int: Sheet] = [:]
-    /// What the file held when it was last read or written here.
+    /// The PDF with all that was kept here.
     @ObservationIgnored private var data = Data()
+    /// The file in iCloud as it was last read or written here, by its content.
+    @ObservationIgnored private var base = ""
     @ObservationIgnored private var presenter: FileWatch?
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var timer: Task<Void, Never>?
 
-    init(url: URL, path: String) {
+    /// `closing` is a PDF that is still being put away, perhaps this same one.
+    init(url: URL, path: String, after closing: Task<Void, Never>? = nil) {
         self.url = url
         pageKey = "page:" + path
         super.init()
         for name in [Notification.Name.NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(historyChanged), name: name, object: undoManager)
         }
-        Task { await load() }
+        Task {
+            await closing?.value
+            await load()
+        }
     }
 
     // MARK: Reading
 
     private func load() async {
         do {
-            let data = try await FileAccess.read(url, presenter: presenter)
-            try show(data)
+            guard Drafts.shared.claim(url, for: self) else {
+                return state = .failed("It is open in another window of Tern.")
+            }
+            if let kept = try await Drafts.shared.draft(of: url) {
+                try show(kept.written)
+                (draft, base) = (kept.changes, kept.changes.base)
+            } else {
+                let data = try await FileAccess.read(url, presenter: presenter)
+                try show(data)
+                base = InkDraft.hash(data)
+            }
             state = .ready
             page = min(max(UserDefaults.standard.integer(forKey: pageKey), 1), max(pageCount, 1))
             controller.show(page: page)
@@ -65,6 +87,7 @@ final class Reader: NSObject {
         if !isProtected {
             for (index, strokes) in InkFile.lift(from: document) { sheets[index] = Sheet(strokes) }
         }
+        marks.load(document)
         self.document = document
         pageCount = document.pageCount
         undoManager.removeAllActions()
@@ -73,10 +96,10 @@ final class Reader: NSObject {
 
     /// The Mac, or iCloud, put another version in place.
     private func fileChanged() async {
-        guard state == .ready, isSaved, saving == nil, let now = try? await FileAccess.read(url, presenter: presenter), now != data else { return }
-        // Something may have been written while the file was read; saving merges the two.
-        guard isSaved, saving == nil else { return }
-        guard !controller.isDrawing else { return lookAgain() }
+        // With something of its own to sync, that is when the two come together.
+        guard state == .ready, !needsSync, saving == nil, let now = try? await FileAccess.read(url, presenter: presenter), InkDraft.hash(now) != base else { return }
+        guard !needsSync, saving == nil else { return }
+        guard !controller.isDrawing, marks.typing == nil else { return lookAgain() }
         reload(now)
     }
 
@@ -91,6 +114,7 @@ final class Reader: NSObject {
     private func reload(_ data: Data) {
         let place = controller.place
         guard (try? show(data)) != nil else { return }
+        base = InkDraft.hash(data)
         controller.show(page: min(page, pageCount), at: place)
     }
 
@@ -114,6 +138,7 @@ final class Reader: NSObject {
         await save()
         presenter?.stop()
         presenter = nil
+        Drafts.shared.release(url, by: self)
     }
 
     // MARK: Writing
@@ -179,7 +204,7 @@ final class Reader: NSObject {
         }
     }
 
-    func saveSoon(after seconds: Double = 2.5) {
+    func saveSoon(after seconds: Double = 6) {
         timer?.cancel()
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
@@ -187,7 +212,7 @@ final class Reader: NSObject {
         }
     }
 
-    /// Puts only what changed into the file as it is now, so marks made on the Mac meanwhile stay.
+    /// Keeps what was written on this iPad.
     func save() async {
         timer?.cancel()
         while let saving { await saving.value }
@@ -204,22 +229,23 @@ final class Reader: NSObject {
             written.append((sheet, now))
             sheet.isTouched = false
         }
+        let (changes, names) = marks.takeChanges(of: document)
         isSaved = true
+        guard !added.isEmpty || !removed.isEmpty || !changes.isEmpty else { return }
         let task = Task { [added, removed] in
             do {
-                let result = try await FileAccess.merge(url, known: data, removing: removed, adding: added, presenter: presenter)
+                let new = try await FileAccess.written(data, removing: removed, adding: added, marks: changes)
+                var now = draft ?? InkDraft(base: base)
+                now.note(removing: removed, adding: added, marks: changes)
+                if now.isEmpty { try Drafts.shared.drop(url) } else { try await Drafts.shared.keep(now, new, of: url) }
+                draft = now.isEmpty ? nil : now
+                data = new
+                marks.didSave(names)
                 for (sheet, strokes) in written { sheet.saved = strokes }
                 problem = nil
-                data = result.data
-                // Marks from elsewhere came along: show them, unless there is new handwriting to save first.
-                if result.isMerged {
-                    if isSaved, !controller.isDrawing { reload(result.data) } else {
-                        data = Data()
-                        lookAgain()
-                    }
-                }
             } catch {
                 written.forEach { $0.0.isTouched = true }
+                if !changes.isEmpty { marks.saveFailed() }
                 isSaved = false
                 problem = error.localizedDescription
             }
@@ -227,6 +253,66 @@ final class Reader: NSObject {
         saving = task
         await task.value
         saving = nil
+    }
+
+    /// Puts what was written into the file in iCloud, and shows what came from the Mac.
+    func sync() async {
+        guard state == .ready, !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        await save()
+        while let saving { await saving.value }
+        guard isSaved else { return }
+        guard let draft else {
+            problem = nil
+            return await fileChanged()
+        }
+        let task = Task { [data] in
+            do {
+                let result = try await FileAccess.sync(draft, data, to: url, presenter: presenter)
+                try Drafts.shared.drop(url)
+                self.draft = nil
+                self.data = result.data
+                base = InkDraft.hash(result.data)
+                problem = nil
+                guard result.isMerged else { return }
+                // Marks from the Mac came along: show them, unless something is being written.
+                if isSaved, !controller.isDrawing, marks.typing == nil { reload(result.data) } else {
+                    base = ""
+                    lookAgain()
+                }
+            } catch { problem = error.localizedDescription }
+        }
+        saving = task
+        await task.value
+        saving = nil
+    }
+
+    func marksChanged() {
+        isSaved = false
+        historyChanged()
+        saveSoon()
+    }
+
+    /// Takes away the strokes that come near a place on the page.
+    func eraseInk(at place: CGPoint, within reach: CGFloat, on page: PDFPage) {
+        guard let index = document?.index(for: page), let canvas = sheets[index]?.canvas else { return }
+        let point = place.applying(toPage(page).inverted())
+        let old = canvas.drawing
+        let left = old.strokes.filter { stroke in
+            guard stroke.renderBounds.insetBy(dx: -reach, dy: -reach).contains(point) else { return true }
+            return !stroke.path.interpolatedPoints(by: .distance(2)).contains {
+                let at = $0.location.applying(stroke.transform)
+                return hypot(at.x - point.x, at.y - point.y) < reach + $0.size.width / 2
+            }
+        }
+        if left.count < old.strokes.count { set(PKDrawing(strokes: left), on: canvas) }
+    }
+
+    private func set(_ drawing: PKDrawing, on canvas: PKCanvasView) {
+        let old = canvas.drawing
+        undoManager.registerUndo(withTarget: self) { $0.set(old, on: canvas) }
+        canvas.drawing = drawing
     }
 
     // MARK: History
@@ -247,26 +333,31 @@ extension Reader: PKCanvasViewDelegate {
 }
 
 /// Reading and writing with iCloud told about it, away from the main thread.
-private nonisolated enum FileAccess {
+nonisolated enum FileAccess {
     static func read(_ url: URL, presenter: FileWatch?) async throws -> Data {
         try await Task.detached(priority: .userInitiated) { try readNow(url, presenter) }.value
     }
 
-    /// `isMerged` when the file was not as `known` any more.
-    static func merge(_ url: URL, known: Data, removing removed: Set<UUID>, adding added: [Int: [InkStroke]], presenter: FileWatch?) async throws -> (data: Data, isMerged: Bool) {
+    static func written(_ data: Data, removing removed: Set<UUID>, adding added: [Int: [InkStroke]], marks: MarkFile.Changes) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { try InkFile.data(data, removing: removed, adding: added, marks: marks) }.value
+    }
+
+    /// Puts only what changed into the file as it is now, so marks made on the Mac meanwhile stay.
+    /// `isMerged` when there were any, or something else in the file was new.
+    static func sync(_ draft: InkDraft, _ written: Data, to url: URL, presenter: FileWatch?) async throws -> (data: Data, isMerged: Bool) {
         try await Task.detached(priority: .userInitiated) {
+            let stub = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
             // A file that was taken away comes back rather than losing what was written on it.
-            let current = FileManager.default.fileExists(atPath: url.path) || known.isEmpty ? try readNow(url, presenter) : known
-            let isMerged = current != known
-            guard !added.isEmpty || !removed.isEmpty else { return (current, isMerged) }
-            let data = try InkFile.data(current, removing: removed, adding: added)
+            let isThere = [url, stub].contains { FileManager.default.fileExists(atPath: $0.path) }
+            let current = isThere ? try readNow(url, presenter) : nil
+            let data = try current.map { try draft.merged(written, into: $0) } ?? written
             var (problem, result): (NSError?, Result<Void, Error>?)
             NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: .forReplacing, error: &problem) { place in
                 result = Result { try data.write(to: place, options: .atomic) }
             }
             if let problem { throw problem }
             try result?.get()
-            return (data, isMerged)
+            return (data, data != written)
         }.value
     }
 
@@ -281,7 +372,7 @@ private nonisolated enum FileAccess {
 }
 
 /// Says when something else changed the file.
-private nonisolated final class FileWatch: NSObject, NSFilePresenter, @unchecked Sendable {
+nonisolated final class FileWatch: NSObject, NSFilePresenter, @unchecked Sendable {
     let presentedItemURL: URL?
     let presentedItemOperationQueue = OperationQueue()
     private let onChange: @MainActor () -> Void
