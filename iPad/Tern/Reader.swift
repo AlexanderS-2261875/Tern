@@ -255,8 +255,11 @@ final class Reader: NSObject {
         saving = nil
     }
 
+    /// The Mac changed the PDF as well, and the person has to say what should happen.
+    var isAsking = false
+
     /// Puts what was written into the file in iCloud, and shows what came from the Mac.
-    func sync() async {
+    func sync(keepingBoth: Bool = false) async {
         guard state == .ready, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
@@ -269,6 +272,7 @@ final class Reader: NSObject {
         }
         let task = Task { [data] in
             do {
+                if !keepingBoth, try await FileAccess.isChanged(url, since: draft, presenter: presenter) { return isAsking = true }
                 let result = try await FileAccess.sync(draft, data, to: url, presenter: presenter)
                 try Drafts.shared.drop(url)
                 self.draft = nil
@@ -281,6 +285,30 @@ final class Reader: NSObject {
                     base = ""
                     lookAgain()
                 }
+            } catch { problem = error.localizedDescription }
+        }
+        saving = task
+        await task.value
+        saving = nil
+    }
+
+    /// Lets go of what was written here since the last sync, and shows the PDF as it is in iCloud.
+    func useMacVersion() async {
+        guard state == .ready, !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        timer?.cancel()
+        while let saving { await saving.value }
+        let task = Task {
+            do {
+                let now = try await FileAccess.read(url, presenter: presenter)
+                timer?.cancel()
+                let place = controller.place
+                // Only when that can be shown is the other let go.
+                try show(now)
+                (isSaved, draft, base, problem) = (true, nil, InkDraft.hash(now), nil)
+                controller.show(page: min(page, pageCount), at: place)
+                try Drafts.shared.drop(url)
             } catch { problem = error.localizedDescription }
         }
         saving = task
@@ -338,6 +366,18 @@ nonisolated enum FileAccess {
         try await Task.detached(priority: .userInitiated) { try readNow(url, presenter) }.value
     }
 
+    /// Whether the file is another than the one that was written on.
+    static func isChanged(_ url: URL, since draft: InkDraft, presenter: FileWatch?) async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try isThere(url) && InkDraft.hash(readNow(url, presenter)) != draft.base
+        }.value
+    }
+
+    private static func isThere(_ url: URL) -> Bool {
+        let stub = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
+        return [url, stub].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     static func written(_ data: Data, removing removed: Set<UUID>, adding added: [Int: [InkStroke]], marks: MarkFile.Changes) async throws -> Data {
         try await Task.detached(priority: .userInitiated) { try InkFile.data(data, removing: removed, adding: added, marks: marks) }.value
     }
@@ -346,10 +386,8 @@ nonisolated enum FileAccess {
     /// `isMerged` when there were any, or something else in the file was new.
     static func sync(_ draft: InkDraft, _ written: Data, to url: URL, presenter: FileWatch?) async throws -> (data: Data, isMerged: Bool) {
         try await Task.detached(priority: .userInitiated) {
-            let stub = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud")
             // A file that was taken away comes back rather than losing what was written on it.
-            let isThere = [url, stub].contains { FileManager.default.fileExists(atPath: $0.path) }
-            let current = isThere ? try readNow(url, presenter) : nil
+            let current = isThere(url) ? try readNow(url, presenter) : nil
             let data = try current.map { try draft.merged(written, into: $0) } ?? written
             var (problem, result): (NSError?, Result<Void, Error>?)
             NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: .forReplacing, error: &problem) { place in

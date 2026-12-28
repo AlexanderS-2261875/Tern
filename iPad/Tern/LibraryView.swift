@@ -14,6 +14,8 @@ struct LibraryView: View {
     @State private var closing: Task<Void, Never>?
     @State private var isSyncing = false
     @State private var problem: String?
+    /// PDFs that the Mac changed as well.
+    @State private var undecided: [String] = []
     private let drafts = Drafts.shared
     @State private var query = ""
     @State private var found: [Library.Item] = []
@@ -49,6 +51,13 @@ struct LibraryView: View {
             showStart()
             library.choose(folder)
         }
+        .alert("Changed on the Mac too", isPresented: Binding { !undecided.isEmpty } set: { if !$0 { undecided = [] } }) {
+            Button("Keep Both") { syncAll(.both) }
+            Button("Use the Mac’s Version", role: .destructive) { syncAll(.mac) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(undecided.formatted()): keep both puts what you wrote into the Mac’s version. Using the Mac’s version deletes what you wrote on the iPad since the last sync.")
+        }
         .alert("Not everything is synced", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") {}
         } message: {
@@ -75,12 +84,15 @@ struct LibraryView: View {
         }
     }
 
-    private func syncAll() {
+    private func syncAll(_ choice: Drafts.Choice? = nil) {
         isSyncing = true
         Task {
             await closing?.value
             await reader?.sync()
-            problem = await drafts.syncAll(except: reader?.url) ?? reader?.problem
+            let result = await drafts.syncAll(except: reader?.url, choice: choice)
+            problem = result.problem ?? reader?.problem
+            // The open PDF asks for itself; one question at a time.
+            if problem == nil, reader?.isAsking != true { undecided = result.undecided }
             library.lookAgain()
             isSyncing = false
         }
@@ -91,7 +103,7 @@ struct LibraryView: View {
         if isSyncing {
             ProgressView().accessibilityLabel("Syncing")
         } else if !drafts.names.isEmpty {
-            SyncButton(title: "Sync \(drafts.names.count) \(drafts.names.count == 1 ? "PDF" : "PDFs")", action: syncAll)
+            SyncButton(title: "Sync \(drafts.names.count) \(drafts.names.count == 1 ? "PDF" : "PDFs")", action: { syncAll() })
         }
     }
 

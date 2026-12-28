@@ -202,7 +202,7 @@ the Mac where it already was.
 1. On the Mac, choose File > iPad and a folder. Tern copies its PDFs, and nothing else, to a Tern folder in iCloud Drive
 2. On the iPad, choose that Tern folder in iCloud Drive. iPadOS asks this once; after that Tern starts with your folders and the PDF you were in
 3. Write, and tap Sync when it should go to the Mac. Until then it is kept on the iPad, also when you close the app. The start
-   screen syncs all PDFs at once. The Mac puts it into the original as soon as iCloud has brought it over
+   screen syncs all PDFs at once. If the Mac changed the same PDF, you choose: keep both, or use the Mac’s version. The Mac puts it into the original as soon as iCloud has brought it over
 
 - Pens, a highlighter, an eraser, a lasso and a ruler; ink stays sharp when you zoom in
 - The bar above the page has the tools of the Mac: highlight, underline, strike through, shapes, lines, arrows, text boxes,

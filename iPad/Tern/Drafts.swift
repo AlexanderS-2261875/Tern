@@ -68,16 +68,24 @@ final class Drafts {
         if open[name]?.reader === reader { open[name] = nil }
     }
 
-    /// Syncs all but the PDF that is open, which does so itself. Gives back what went wrong.
-    func syncAll(except open: URL?) async -> String? {
-        var problem: String?
+    /// For PDFs that the Mac changed as well.
+    enum Choice { case both, mac }
+
+    /// Syncs all but the PDF that is open, which does so itself. Without a choice, PDFs that the Mac changed as well
+    /// are left as they are. Gives back their names, and what went wrong.
+    func syncAll(except open: URL?, choice: Choice? = nil) async -> (undecided: [String], problem: String?) {
+        var (undecided, problem): ([String], String?) = ([], nil)
         for name in names where name != open.map(Self.name) {
             do {
                 let draft = try await Self.read(name)
+                if choice != .both, try await FileAccess.isChanged(draft.url, since: draft.changes, presenter: nil) {
+                    if choice == .mac { try drop(draft.url) } else { undecided.append(draft.url.deletingPathExtension().lastPathComponent) }
+                    continue
+                }
                 _ = try await FileAccess.sync(draft.changes, draft.written, to: draft.url, presenter: nil)
                 try drop(draft.url)
             } catch { problem = error.localizedDescription }
         }
-        return problem
+        return (undecided.sorted(), problem)
     }
 }

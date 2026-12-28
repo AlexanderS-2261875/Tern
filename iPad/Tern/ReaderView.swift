@@ -7,6 +7,7 @@ struct ReaderView: View {
     @State private var isAskingForPage = false
     @State private var number = ""
     @State private var isShowingProblem = false
+    @State private var isLettingGo = false
     /// Light on dark, for every PDF. Only how it looks: the file and the colors of the ink stay the same.
     @AppStorage("darkPages") private var isDark = false
 
@@ -42,10 +43,28 @@ struct ReaderView: View {
                 Button("Undo", systemImage: "arrow.uturn.backward") { reader.undo() }.disabled(!reader.canUndo)
                 Button("Redo", systemImage: "arrow.uturn.forward") { reader.redo() }.disabled(!reader.canRedo)
                 if reader.isProtected { Label("Read Only", systemImage: "lock") }
+                if reader.needsSync {
+                    Menu("More", systemImage: "ellipsis") {
+                        Button("Use the Mac’s Version…", systemImage: "macbook", role: .destructive) { isLettingGo = true }
+                    }
+                }
             }
         }
         .sheet(item: Bindable(reader.marks).typing) { typing in
             TypingSheet(typing: typing) { reader.marks.finishTyping(typing, $0) }
+        }
+        .alert("Changed on the Mac too", isPresented: $reader.isAsking) {
+            Button("Keep Both") { Task { await reader.sync(keepingBoth: true) } }
+            Button("Use the Mac’s Version", role: .destructive) { Task { await reader.useMacVersion() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Keep both puts what you wrote into the Mac’s version. Using the Mac’s version deletes what you wrote on the iPad since the last sync.")
+        }
+        .alert("Use the Mac’s version?", isPresented: $isLettingGo) {
+            Button("Use the Mac’s Version", role: .destructive) { Task { await reader.useMacVersion() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes what you wrote in this PDF on the iPad since the last sync, and shows it as it is in iCloud.")
         }
         .alert("Not synced", isPresented: $isShowingProblem) {
             Button("Try Again") { Task { await reader.sync() } }
