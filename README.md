@@ -10,6 +10,7 @@ A small native macOS code editor for Python, web and RDF work. Swift, AppKit and
 - **[Notebooks](#notebooks)** that run in the same window, no browser needed
 - **[Graphs](#graphs)** from formulas with Python ranges, typeset as you type
 - **[PDFs](#pdf)** with highlighting, drawing and forms, and **[pictures](#pictures)** down to the pixel
+- **[On the iPad](#ipad)**: write on your PDFs with the Pencil, and find it in the same files on the Mac
 - **[Video and audio](#video-and-audio)** in a player made for lectures: speed, subtitles, repeats and times in your notes
 - **[Tab groups](#tab-groups)**: name, color and fold away the tabs that belong together
 - **[Windows](#windows)**: drag a tab out to give it a window of its own
@@ -193,6 +194,26 @@ A PDF opens as pages with the tools above them, much like Preview.
 
 Password-protected and restricted PDFs open read only.
 
+## iPad
+
+Tern for iPad is for writing on PDFs with the Apple Pencil. The handwriting is saved into the PDF itself, in the folder on
+the Mac where it already was.
+
+1. On the Mac, choose File > iPad and a folder. Tern copies its PDFs, and nothing else, to a Tern folder in iCloud Drive
+2. On the iPad, choose that Tern folder in iCloud Drive, once
+3. Write. It saves by itself, and the Mac puts it into the original as soon as iCloud has brought it over
+
+- Pens, a highlighter, an eraser, a lasso and a ruler; ink stays sharp when you zoom in
+- Each stroke is an ordinary PDF annotation: Preview and other readers show it, and Tern on the Mac can move or erase it
+- Marks made on the Mac appear on the iPad. If a PDF changed on both before they could sync, the iPad’s version is kept beside
+  yours as “name (iPad).pdf”
+- Tern has to be open on the Mac for handwriting to reach the originals; what was written meanwhile waits in iCloud
+- The first time a PDF gets handwriting, the Mac keeps it as it was in `~/Library/Application Support/local.tern.editor/PDFs before iPad`
+- Deleting a PDF on the iPad does not delete the one on the Mac. Password-protected PDFs open read only
+
+To install it, open `iPad/Tern.xcodeproj` in Xcode, put `DEVELOPMENT_TEAM = ` and your team in `iPad/Team.xcconfig`, choose your
+iPad and press Run. It needs iPadOS 18. With a free Apple account the app has to be installed again every seven days.
+
 ## Markdown
 
 ⇧⌘M shows a Markdown file as a page beside its text, and follows what you type. Code blocks keep the editor's
@@ -216,6 +237,7 @@ are checked as XML and JSON.
 - `Sources/TernCore`: highlighting, checks, uv discovery, editing rules and the maths of graphs. No UI, fully testable.
 - `Sources/Tern`: the app. `AppModel` holds the state, `EditorController` runs one text view, `Assist` shows
   completion and hints, `LanguageServer` talks to ty.
+- `Sources/TernInk`: handwriting inside PDFs, shared by both apps. `iPad`: the iPad app.
 - `Sources/Tern/SmokeTest.swift`: debug builds only; drives the real app and saves screenshots.
   `TERN_ONLY=readme` takes the ones in `docs`.
 

@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWindow.allowsAutomaticWindowTabbing = false
         Sharing.removeCopies()
         model.restore()
+        workspace.pad.start()
     }
 
     #if DEBUG
@@ -45,7 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) { urls.forEach { workspace.front.open($0) } }
 
-    func applicationDidBecomeActive(_ notification: Notification) { workspace.diskChanged() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        workspace.diskChanged()
+        workspace.pad.syncSoon()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         workspace.confirmQuit() ? .terminateNow : .terminateCancel
@@ -86,6 +90,7 @@ private struct EditorCommands: Commands {
             Button("Share…") { model.active.map { model.share($0, under: model.shareAnchor) } }.disabled(model.active == nil)
             Button("AirDrop…") { model.active.map { model.airDrop($0) } }
                 .keyboardShortcut("a", modifiers: [.command, .option]).disabled(model.active == nil)
+            PadMenu(pad: workspace.pad, folder: model.folder)
         }
         CommandGroup(after: .pasteboard) {
             Divider()

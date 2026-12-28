@@ -1,2 +1,4 @@
 .build/
 .DS_Store
+iPad/Team.xcconfig
+xcuserdata/

@@ -12,6 +12,7 @@ Before finishing a change to the app, decide how big it is, and say which you ch
 
 - When in doubt, it is minor.
 - Raise the version with every change to the app, however small, before building or installing it. Raise `CFBundleVersion` by one each time and never reset it. Version numbers never go down.
+- The iPad app has the same version and build: `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `iPad/Tern.xcodeproj`, each in two places.
 - Changes to documentation alone need no new version.
 - A release is a `v1.8.0` tag and a GitHub release with `Tern.zip`. Never make either for a minor change; the next major one brings it along, and its notes cover everything since the last release.
 - A major change is worth a release, but publishing is public: ask before making it.

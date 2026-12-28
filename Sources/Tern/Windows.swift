@@ -13,6 +13,8 @@ final class Workspace {
     var front: AppModel
 
     @ObservationIgnored let python = PythonSupport()
+    /// PDFs that are also on the iPad.
+    @ObservationIgnored private(set) lazy var pad = PadSync(workspace: self)
     /// Opens the window of a new model. SwiftUI only hands this out to views.
     @ObservationIgnored var openWindow: (UUID) -> Void = { _ in }
 

@@ -1,0 +1,2 @@
+// Your own team, in a file that stays out of git: DEVELOPMENT_TEAM = ABCDE12345
+#include? "Team.xcconfig"
