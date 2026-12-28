@@ -49,7 +49,20 @@ struct ContentView: View {
     private var detail: some View {
             VStack(spacing: 0) {
                 // The window buttons take the start of the row: alone, or with the sidebar button when the sidebar is hidden.
-                TopBar(model: model).padding(.leading, model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
+                HStack(spacing: 0) {
+                    if model.isFullScreen, model.isMain {
+                        // Their usual place is in the title bar, which is out of sight here.
+                        IconButton(title: "Show or hide the sidebar (⌃⌘S)", symbol: "sidebar.left", size: 28, symbolSize: 14, weight: .regular) {
+                            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                        }
+                        .padding(.leading, 12)
+                        IconButton(title: "Leave full screen (⌃⌘F)", symbol: "arrow.down.right.and.arrow.up.left", size: 28, symbolSize: 13, weight: .regular) {
+                            model.window?.toggleFullScreen(nil)
+                        }
+                    }
+                    TopBar(model: model)
+                }
+                .padding(.leading, model.isFullScreen ? 0 : model.isMain ? (columns == .detailOnly ? 124 : 0) : 78)
                 if let viewer = model.active?.viewer {
                     PaneHost(pane: viewer.pane, focus: viewer.pane) { model.active?.viewer === viewer }
                 } else if let media = model.active?.media {
@@ -184,6 +197,13 @@ private struct WindowSetup: NSViewRepresentable {
             }
             observe(NSWindow.didBecomeKeyNotification, window) { model in model.workspace?.front = model }
             observe(NSWindow.willCloseNotification, window) { model in model.workspace?.windowClosed(model) }
+            // Once it is done: macOS can still refuse it, and does not say so here.
+            observe(NSWindow.didEnterFullScreenNotification, window) { [weak self] in
+                $0.isFullScreen = true
+                self?.showTitleBar(false)
+            }
+            observe(NSWindow.willExitFullScreenNotification, window) { [weak self] _ in self?.showTitleBar(true) }
+            observe(NSWindow.didExitFullScreenNotification, window) { $0.isFullScreen = false }
             if window.isKeyWindow { model.workspace?.front = model }
         }
 
@@ -191,6 +211,15 @@ private struct WindowSetup: NSViewRepresentable {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { if let model = self?.model { action(model) } }
             })
+        }
+
+        /// In full screen macOS moves the title bar to a window of its own, an opaque strip over the tabs.
+        /// Asking for it to hide by itself (`windowToolbarFullScreenVisibility`) does not always work.
+        private func showTitleBar(_ shows: Bool) {
+            guard let model, model.isMain, let window, let bar = window.standardWindowButton(.closeButton)?.superview, shows || bar.window !== window else { return }
+            // All the strip draws. The strip itself is clear, but macOS keeps setting how clear.
+            (bar.superview ?? bar).isHidden = !shows
+            if bar.window !== window { bar.window?.ignoresMouseEvents = !shows }
         }
 
         @objc private func closeDetached() {

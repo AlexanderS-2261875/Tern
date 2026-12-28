@@ -7,7 +7,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups, media or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups, media, screen or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -27,6 +27,8 @@ enum SmokeTest {
                 await runGraph(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "safety" {
                 await runSafety(model, demo: URL(filePath: demo))
+            } else if variables["TERN_ONLY"] == "screen" {
+                await runFullScreen(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "media" {
                 await runMedia(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "groups" {
@@ -1019,6 +1021,70 @@ enum SmokeTest {
         await pause(700)
         if let document = workspace.others.last?.active { works(document, in: workspace.others.last, "a file dragged from the tree shows and takes typing") } else { check("a file dragged from the tree opens", false) }
         workspace.all.forEach { $0.discardAll() }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// In full screen macOS puts the title bar in a window of its own, over the top of this one. The tabs must stay clear of it.
+    private static func runFullScreen(_ model: AppModel, demo: URL, shots: URL) async {
+        let folder = demo.appending(path: "screen")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = ["one.md", "two.md"].map { folder.appending(path: $0).standardizedFileURL }
+        for file in files { try? "text\n".write(to: file, atomically: true, encoding: .utf8) }
+        await pause(1200)
+        model.open(folder)
+        for file in files { model.open(file) }
+        await pause(600)
+        func fill(_ window: NSWindow, _ on: Bool) async {
+            // macOS refuses it to an app that is not in front, and at times for no clear reason.
+            for _ in 0..<3 where window.styleMask.contains(.fullScreen) != on {
+                NSApp.activate()
+                window.makeKeyAndOrderFront(nil)
+                await pause(500)
+                window.toggleFullScreen(nil)
+                await pause(2500)
+            }
+        }
+        /// Whether something lies over the first tab.
+        func isCovered(_ model: AppModel) -> Bool {
+            guard let window = model.window, let place = model.documents.first.flatMap({ model.tabPlaces[$0.id] }) else { return true }
+            let onScreen = NSRect(x: window.frame.minX + place.minX, y: window.frame.maxY - place.maxY, width: place.width, height: place.height)
+            for other in NSApp.windows where other !== window && other.isVisible && other.alphaValue > 0 {
+                guard other.frame.intersects(onScreen) else { continue }
+                // The window of the title bar stays, but is clear once the bar in it is hidden.
+                if let bar = window.standardWindowButton(.closeButton), bar.window === other, bar.isHiddenOrHasHiddenAncestor { continue }
+                print("     \(type(of: other)) \(other.frame) tab \(onScreen)")
+                return true
+            }
+            return false
+        }
+        guard let window = model.window else { return check("has a window", false) }
+        let before = model.tabPlaces[model.documents[0].id]?.minY
+        await fill(window, true)
+        check("fills the screen", window.styleMask.contains(.fullScreen))
+        check("nothing covers the tabs", !isCovered(model))
+        let place = model.tabPlaces[model.documents[0].id] ?? .zero
+        check("the tabs are at the top", place.minY >= 0 && place.maxY < 60, place)
+        // What a click on the first tab would reach.
+        let middle = NSPoint(x: window.frame.minX + place.midX, y: window.frame.maxY - place.midY)
+        check("a click reaches the tabs", NSWindow.windowNumber(at: middle, belowWindowWithWindowNumber: 0) == window.windowNumber)
+        NSApp.deactivate()
+        await pause(400)
+        NSApp.activate()
+        await pause(800)
+        check("nor after going to another app", !isCovered(model))
+        await shot("18-full-screen", shots)
+        await fill(window, false)
+        check("the title bar is back", window.standardWindowButton(.closeButton)?.window === window && window.standardWindowButton(.closeButton)?.isHiddenOrHasHiddenAncestor == false)
+        check("the tabs return to their place", !window.styleMask.contains(.fullScreen) && model.tabPlaces[model.documents[0].id]?.minY == before, model.tabPlaces[model.documents[0].id] ?? .zero)
+        await shot("18b-back", shots)
+
+        model.workspace?.moveToNewWindow(model.documents[1], at: NSPoint(x: 500, y: 700))
+        await pause(1500)
+        guard let other = model.workspace?.others.first, let small = other.window else { return check("a second window", false) }
+        await fill(small, true)
+        check("nor in a window of its own", small.styleMask.contains(.fullScreen) && !isCovered(other))
+        await fill(small, false)
+        model.close(model.project)
         try? FileManager.default.removeItem(at: folder)
     }
 

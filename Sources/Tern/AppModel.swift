@@ -115,6 +115,8 @@ final class AppModel {
     /// Where a new window should appear.
     @ObservationIgnored var spot: NSPoint?
     @ObservationIgnored var sidebarWidth: CGFloat = 0
+    /// Whether the window fills the screen, where it has no buttons and no title bar.
+    var isFullScreen = false
     /// Where each tab and group name is in the window, for a dragged one to land on.
     @ObservationIgnored var tabPlaces: [UUID: CGRect] = [:]
 
