@@ -30,6 +30,8 @@ it: allow it under System Settings › Privacy & Security › Open Anyway.
 
 This makes `.build/Tern.app` (open the folder with `open .build`); drag it to Applications to install it. Run the tests with `swift test`.
 
+The `prod` branch is the stable version and `main` the next one, tested but newer. Other branches are work in progress.
+
 ## Python and uv
 
 Each Python file gets its environment the way uv would choose it:

@@ -1,0 +1,47 @@
+# Runs on every push to any branch, so a dev branch shows whether it is ready to be tried by hand.
+name: Test
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest push of a dev branch matters; on main and prod every one is finished.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != 'main' && github.ref_name != 'prod' }}
+
+jobs:
+  tests:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The Mac and the iPad have the same version
+        run: |
+          project=iPad/Tern.xcodeproj/project.pbxproj
+          version=$(plutil -extract CFBundleShortVersionString raw Support/Info.plist)
+          build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
+          echo "Mac: $version ($build)"
+          grep -E "MARKETING_VERSION|CURRENT_PROJECT_VERSION" "$project"
+          test "$(grep -cF "MARKETING_VERSION = $version;" "$project")" = 2
+          test "$(grep -cF "CURRENT_PROJECT_VERSION = $build;" "$project")" = 2
+      - run: swift test
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh
+
+  ipad:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          xcodebuild -project iPad/Tern.xcodeproj -scheme Tern -configuration Release
+          -destination generic/platform=iOS -derivedDataPath .build/ipad CODE_SIGNING_ALLOWED=NO build
