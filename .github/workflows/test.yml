@@ -5,6 +5,10 @@ on:
     branches: ["**"]
   workflow_dispatch:
 
+# The same Xcode as on Alexander's Mac; Tern needs 27 to build.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
 permissions:
   contents: read
 
@@ -15,10 +19,10 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The Mac and the iPad have the same version
         run: |
           project=iPad/Tern.xcodeproj/project.pbxproj
@@ -31,17 +35,17 @@ jobs:
       - run: swift test
 
   mac:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./build.sh
 
   ipad:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: >-
           xcodebuild -project iPad/Tern.xcodeproj -scheme Tern -configuration Release
           -destination generic/platform=iOS -derivedDataPath .build/ipad CODE_SIGNING_ALLOWED=NO build
