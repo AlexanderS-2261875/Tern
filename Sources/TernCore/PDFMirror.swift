@@ -40,6 +40,22 @@ public struct PDFMirror: Codable, Equatable, Sendable {
 
     public var count: Int { records.count }
 
+    /// What to call the copy of a folder beside those already there. Many courses have a folder called “notes”.
+    /// Disks take “Notes” and “notes” for one folder, and two mirrors in one folder would write over each other's files.
+    public static func name(for folder: URL, besides taken: [String]) -> String {
+        func key(_ name: String) -> String { name.folding(options: .caseInsensitive, locale: nil) }
+        let keys = Set(taken.map(key))
+        var name = folder.lastPathComponent
+        if keys.contains(key(name)) { name = "\(folder.deletingLastPathComponent().lastPathComponent) – \(name)" }
+        let plain = name
+        var number = 2
+        while keys.contains(key(name)) {
+            name = "\(plain) \(number)"
+            number += 1
+        }
+        return name
+    }
+
     /// Folders full of other people's files.
     private static let skipped: Set = ["node_modules", "site-packages", "__pycache__", "venv", "env"]
 

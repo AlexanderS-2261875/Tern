@@ -83,16 +83,7 @@ final class PadSync {
     }
 
     func add(_ folder: URL) {
-        let names = Set(mirrors.map(\.copy.lastPathComponent))
-        var name = folder.lastPathComponent
-        // Many courses have a folder called “notes”.
-        if names.contains(name) { name = "\(folder.deletingLastPathComponent().lastPathComponent) – \(name)" }
-        var number = 2
-        let plain = name
-        while names.contains(name) {
-            name = "\(plain) \(number)"
-            number += 1
-        }
+        let name = PDFMirror.name(for: folder, besides: mirrors.map(\.copy.lastPathComponent))
         mirrors.append(PDFMirror(source: folder, copy: Self.cloud.appending(path: name)))
         save()
         watch()
@@ -201,7 +192,7 @@ struct PadMenu: View {
             if !pad.mirrors.isEmpty {
                 Divider()
                 ForEach(pad.mirrors, id: \.source) { mirror in
-                    Menu("\(mirror.source.lastPathComponent), \(mirror.count) \(mirror.count == 1 ? "PDF" : "PDFs")") {
+                    Menu("\(title(of: mirror)), \(mirror.count) \(mirror.count == 1 ? "PDF" : "PDFs")") {
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([mirror.source]) }
                         Button("Stop Syncing") { pad.remove(mirror) }
                     }
@@ -211,5 +202,12 @@ struct PadMenu: View {
                 Button("Sync Now") { pad.syncSoon(after: 0) }.disabled(pad.isSyncing)
             }
         }
+    }
+
+    /// The folder's name, with where it is when another has the same name.
+    private func title(of mirror: PDFMirror) -> String {
+        let name = mirror.source.lastPathComponent
+        let isShared = pad.mirrors.contains { $0.source != mirror.source && $0.source.lastPathComponent.lowercased() == name.lowercased() }
+        return isShared ? "\(name) in \((mirror.source.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)" : name
     }
 }

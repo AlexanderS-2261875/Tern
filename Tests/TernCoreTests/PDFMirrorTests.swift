@@ -113,3 +113,24 @@ private struct Place {
     var again = try JSONDecoder().decode(PDFMirror.self, from: JSONEncoder().encode(mirror))
     #expect(again.sync() == PDFMirror.Report())
 }
+
+@Test func foldersOfOneNameStayApart() throws {
+    #expect(PDFMirror.name(for: URL(filePath: "/UNI/Databases/notes"), besides: []) == "notes")
+    #expect(PDFMirror.name(for: URL(filePath: "/UNI/Databases/notes"), besides: ["notes"]) == "Databases – notes")
+    #expect(PDFMirror.name(for: URL(filePath: "/UNI/Databases/Notes"), besides: ["notes", "databases – notes"]) == "Databases – Notes 2")
+
+    // “Notes” and “notes” with a file of the same name: writing on one must never reach the other.
+    let place = try Place()
+    let folders = ["Algorithms/notes", "Databases/Notes"].map { place.root.appending(path: $0) }
+    var mirrors: [PDFMirror] = []
+    for folder in folders {
+        try place.write(folder.lastPathComponent, folder.appending(path: "week1.pdf"))
+        let name = PDFMirror.name(for: folder, besides: mirrors.map(\.copy.lastPathComponent))
+        mirrors.append(PDFMirror(source: folder, copy: place.root.appending(path: "Cloud/\(name)")))
+    }
+    for _ in 0..<2 { for index in mirrors.indices { #expect(mirrors[index].sync().kept.isEmpty) } }
+    try place.write("ink", mirrors[1].copy.appending(path: "week1.pdf"))
+    for _ in 0..<2 { for index in mirrors.indices { _ = mirrors[index].sync() } }
+    #expect(place.text(folders[0].appending(path: "week1.pdf")) == "notes")
+    #expect(place.text(folders[1].appending(path: "week1.pdf")) == "ink")
+}
