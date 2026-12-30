@@ -10,6 +10,8 @@ struct LibraryView: View {
     @State private var path: [Library.Item] = []
     @State private var recent: [Library.Item] = []
     @State private var isChoosing = false
+    /// A folder just picked that is only a part of the Tern folder.
+    @State private var refused: String?
     /// The PDF that was open before, while the last of what was written is kept.
     @State private var closing: Task<Void, Never>?
     @State private var isSyncing = false
@@ -35,7 +37,7 @@ struct LibraryView: View {
                     }
                     .toolbar { syncButton }
                 } else if library.root == nil {
-                    ConnectView { isChoosing = true }
+                    ConnectView(part: library.tooDeep?.lastPathComponent) { isChoosing = true }
                 } else {
                     ContentUnavailableView("Choose a PDF", systemImage: "pencil.and.scribble", description: Text("What you write goes to your Mac when you tap Sync."))
                 }
@@ -48,8 +50,14 @@ struct LibraryView: View {
         }
         .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
             guard case .success(let folder) = result else { return }
-            showStart()
-            library.choose(folder)
+            if library.choose(folder) { showStart() } else { refused = folder.lastPathComponent }
+        }
+        .fileDialogDefaultDirectory(library.suggestion)
+        .alert("Choose the whole Tern folder", isPresented: Binding { refused != nil } set: { if !$0 { refused = nil } }) {
+            Button("Choose Again") { isChoosing = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("“\(refused ?? "")” is one of the folders in it. Tap Open while you are in the Tern folder itself; then Tern shows all your folders, and you pick the one to work in.")
         }
         .alert("Changed on the Mac too", isPresented: Binding { !undecided.isEmpty } set: { if !$0 { undecided = [] } }) {
             Button("Keep Both") { syncAll(.both) }

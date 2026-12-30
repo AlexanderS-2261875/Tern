@@ -94,13 +94,16 @@ struct StartView: View {
 
 /// Once, at the very first start: iPadOS lets an app see a folder in iCloud Drive only after the person picks it.
 struct ConnectView: View {
+    /// The folder chosen before, when that was only a part of the Tern folder.
+    var part: String?
     let choose: () -> Void
 
     var body: some View {
         ContentUnavailableView {
-            Label("Find your PDFs", systemImage: "folder.badge.plus")
+            Label(part == nil ? "Find your PDFs" : "Open the whole Tern folder", systemImage: "folder.badge.plus")
         } description: {
-            Text("Tap the button, go to iCloud Drive, then Tern, and tap Open. The iPad asks this only once.\n\nNo Tern folder there? On the Mac, choose File › iPad in Tern and pick a folder first.")
+            Text(part.map { "So far Tern sees only “\($0)”. Tap the button, go to iCloud Drive, then Tern, and tap Open there. After that Tern starts with all your folders, and you pick the one to work in." }
+                ?? "Tap the button, go to iCloud Drive, then Tern, and tap Open. The iPad asks this only once.\n\nNo Tern folder there? On the Mac, choose File › iPad in Tern and pick a folder first.")
         } actions: {
             Button("Choose the Tern Folder…", action: choose).buttonStyle(.borderedProminent).controlSize(.large)
         }

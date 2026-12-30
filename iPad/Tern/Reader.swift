@@ -43,7 +43,7 @@ final class Reader: NSObject {
     /// `closing` is a PDF that is still being put away, perhaps this same one.
     init(url: URL, path: String, after closing: Task<Void, Never>? = nil) {
         self.url = url
-        pageKey = "page:" + path
+        pageKey = Library.pagePrefix + path
         super.init()
         for name in [Notification.Name.NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(historyChanged), name: name, object: undoManager)

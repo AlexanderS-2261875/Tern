@@ -19,6 +19,8 @@ final class Library {
     private static let (bookmarkKey, recentKey, isAboveKey) = ("folder", "recent", "folderIsAbove")
     /// What the person chose and gave access to: the root, or the folder it is in.
     @ObservationIgnored private var chosen: URL?
+    /// A folder inside the Tern folder, chosen before. It hides the folders beside it, so Tern asks for the whole one.
+    private(set) var tooDeep: URL?
 
     init() {
         recent = UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
@@ -33,14 +35,22 @@ final class Library {
         guard let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) else { return }
         var isStale = false
         guard let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale), url.startAccessingSecurityScopedResource() else { return }
+        if Self.ternFolder(above: url) != nil {
+            url.stopAccessingSecurityScopedResource()
+            tooDeep = url
+            return
+        }
         chosen = url
         root = UserDefaults.standard.bool(forKey: Self.isAboveKey) ? url.appending(path: Self.name) : url
         watch()
         if isStale { remember(url) }
     }
 
-    func choose(_ folder: URL) {
-        guard folder.startAccessingSecurityScopedResource() else { return }
+    /// False when the folder is only a part of the Tern folder; nothing changes then.
+    func choose(_ folder: URL) -> Bool {
+        guard Self.ternFolder(above: folder) == nil else { return false }
+        guard folder.startAccessingSecurityScopedResource() else { return true }
+        let previous = root ?? tooDeep
         stopWatching()
         chosen?.stopAccessingSecurityScopedResource()
         chosen = folder
@@ -49,9 +59,44 @@ final class Library {
         let isAbove = folder.lastPathComponent != Self.name && FileManager.default.fileExists(atPath: inside.path)
         root = isAbove ? inside : folder
         UserDefaults.standard.set(isAbove, forKey: Self.isAboveKey)
+        if let previous { keepPlaces(from: previous) }
+        tooDeep = nil
         watch()
         remember(folder)
+        return true
     }
+
+    /// Where to start looking: the Tern folder, so that Open is all there is to tap.
+    var suggestion: URL {
+        if let tooDeep, let tern = Self.ternFolder(above: tooDeep) { return tern }
+        // Where iPadOS keeps iCloud Drive. If that ever changes, the person starts where they were last.
+        return root ?? URL(filePath: "/private/var/mobile/Library/Mobile Documents/\(Self.drive)/\(Self.name)")
+    }
+
+    /// The Tern folder in iCloud Drive, if this folder is somewhere inside it.
+    nonisolated static func ternFolder(above folder: URL) -> URL? {
+        let parts = folder.standardizedFileURL.pathComponents
+        guard let index = parts.firstIndex(of: drive), parts.count > index + 2, parts[index + 1] == name else { return nil }
+        return URL(filePath: NSString.path(withComponents: Array(parts[...(index + 1)])))
+    }
+
+    /// The PDFs opened last, and the page each was on, are remembered by their path below the root.
+    private func keepPlaces(from previous: URL) {
+        guard let root else { return }
+        let (old, new) = (previous.standardizedFileURL.path, root.standardizedFileURL.path + "/")
+        guard old.hasPrefix(new) else { return }
+        let inside = old.dropFirst(new.count) + "/"
+        recent = recent.map { inside + $0 }
+        let store = UserDefaults.standard
+        store.set(recent, forKey: Self.recentKey)
+        for (key, value) in store.dictionaryRepresentation() where key.hasPrefix(Self.pagePrefix) {
+            store.removeObject(forKey: key)
+            store.set(value, forKey: Self.pagePrefix + inside + key.dropFirst(Self.pagePrefix.count))
+        }
+    }
+
+    /// Before the path of a PDF, for the page it was on.
+    nonisolated static let pagePrefix = "page:"
 
     // MARK: Watching
 
@@ -78,7 +123,8 @@ final class Library {
     }
 
     /// What the Mac calls its folder in iCloud Drive.
-    private static let name = "Tern"
+    private nonisolated static let name = "Tern"
+    private nonisolated static let drive = "com~apple~CloudDocs"
 
     private func remember(_ folder: URL) {
         if let bookmark = try? folder.bookmarkData() { UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey) }
