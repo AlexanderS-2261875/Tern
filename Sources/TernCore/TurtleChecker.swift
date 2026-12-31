@@ -146,10 +146,10 @@ enum TurtleChecker {
             statements.append(Statement(subject: subject.term, predicate: predicate, object: object.term, subjectRange: subject.range, objectRange: object.range))
         }
 
-        mutating func newBlank(_ range: NSRange, isList: Bool = false) -> Node {
+        mutating func newBlank(_ range: NSRange) -> Node {
             blanks += 1
             // No label in a file can hold a space.
-            return (isList ? .list(blanks) : .blank(" \(blanks)"), range)
+            return (.blank(" \(blanks)"), range)
         }
 
         func resolved(_ iri: String) -> String {
@@ -344,10 +344,11 @@ enum TurtleChecker {
                 return use(token)
             case .number:
                 position += 1
-                return (.literal(token.text, note: nil), token.range)
+                let type = token.text.contains(/[eE]/) ? "double" : token.text.contains(".") ? "decimal" : "integer"
+                return (.literal(token.text, note: RDFGraph.xsd + type), token.range)
             case .word where token.text == "true" || token.text == "false":
                 position += 1
-                return (.literal(token.text, note: nil), token.range)
+                return (.literal(token.text, note: RDFGraph.xsd + "boolean"), token.range)
             case .string:
                 position += 1
                 var note: String?
@@ -357,7 +358,8 @@ enum TurtleChecker {
                 } else if current?.kind == .datatype {
                     position += 1
                     guard let type = current, type.kind == .iri || type.kind == .pname else { throw failure("a datatype") }
-                    if case .iri(let full) = use(type).term { note = full }
+                    // A text is a string whether that is written or not.
+                    if case .iri(let full) = use(type).term, full != RDFGraph.xsd + "string" { note = full }
                 }
                 return (.literal(collects ? RDFText.content(of: token.text) : "", note: note), token.range)
             case .punctuation where token.text == "[":
@@ -395,12 +397,20 @@ enum TurtleChecker {
                     parser.position += 1
                     return (.iri(RDFGraph.rdf + "nil"), start)
                 }
-                let node = parser.newBlank(start, isList: true)
-                var place = 1
-                while parser.current != nil, !parser.isPunctuation(")") {
-                    parser.add(node, .iri(String(place)), try parser.object())
-                    place += 1
+                // Each member hangs on a blank node of its own, which points on to the rest.
+                let rest = RDFGraph.Term.iri(RDFGraph.rdf + "rest")
+                let node = parser.newBlank(start)
+                var cell = node, isFirst = true
+                while let token = parser.current, !parser.isPunctuation(")") {
+                    if !isFirst {
+                        let next = parser.newBlank(token.range)
+                        parser.add(cell, rest, next)
+                        cell = next
+                    }
+                    isFirst = false
+                    parser.add(cell, .iri(RDFGraph.rdf + "first"), try parser.object())
                 }
+                if let end = parser.current { parser.add(cell, rest, (.iri(RDFGraph.rdf + "nil"), end.range)) }
                 try parser.expect(")")
                 return node
             }

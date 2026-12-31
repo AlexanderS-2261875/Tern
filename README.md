@@ -243,14 +243,21 @@ Common prefixes declare themselves: type or paste `rdfs:` in Turtle, TriG, Notat
 `@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .` is added at the top if it was not there. After `@prefix`, Tern offers the
 names it knows and writes the rest of the line. A file that was opened with one missing has a button for it.
 
-⇧⌘M shows a Turtle, TriG, N-Triples or N-Quads file as a graph beside its text, and follows what you type.
+⇧⌘M shows a Turtle, TriG, N-Triples or N-Quads file as a graph beside its text, and follows what you type. Every statement is one
+arrow from its subject to its object, with the property written on it:
+
+- Resources are grey boxes with their short name, and a blank node is an empty one
+- Literals are white boxes with sharp corners, written as in Turtle: `“Ann”@en`, `“1999-08-16”^^xsd:date`. Equal ones are one box
+- Classes and properties that the file describes are light blue, with thin grey arrows for `rdfs:subClassOf`, `rdfs:domain`,
+  `rdfs:range` and the rest. What is more general stands above
+- Lists are the chain of `rdf:first` and `rdf:rest` that they stand for
 
 <p align="center"><img src="docs/rdf.png" width="820" alt="A Turtle file with its graph beside it"></p>
 
 - Click a node to find it in the text, point at it to see what it is linked to, drag it to move it
 - Drag or scroll to move, pinch or ⌘-scroll to zoom. Right-click to copy a picture of the whole graph
 - Types and Values below it take those out of the picture; types are then written under each name
-- A list `( … )` is one node with numbered links, and named graphs are drawn together. Of a big file, the first 400 nodes are shown
+- Named graphs are drawn together. Of a big file, the first 400 nodes are shown
 
 ## Code
 

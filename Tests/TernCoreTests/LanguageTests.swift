@@ -223,8 +223,9 @@ struct PrefixTests {
 struct RDFGraphTests {
     private let header = "@prefix ex: <http://ex.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
 
+    private func name(_ node: RDFGraph.Node) -> String { node.kind == .blank ? "[]" : node.label }
     private func links(_ graph: RDFGraph) -> Set<String> {
-        Set(graph.edges.map { "\(graph.nodes[$0.from].label) \($0.labels.joined(separator: ",")) \(graph.nodes[$0.to].label)" })
+        Set(graph.edges.map { "\(name(graph.nodes[$0.from])) \($0.label) \(name(graph.nodes[$0.to]))" })
     }
 
     @Test func readsStatements() {
@@ -234,12 +235,40 @@ struct RDFGraphTests {
             ex:c ex:list ( ex:a ex:b ) ; ex:none () ; ex:a\\,b true .
             """, language: .turtle)
         #expect(links(graph) == [
-            "ex:a a ex:Person", "ex:a rdfs:label Ann @en", "ex:a rdfs:label Anna", "ex:a ex:knows,ex:likes ex:b", "ex:a ex:knows ex:c",
-            "ex:b ex:address [ ]", "[ ] ex:city Ghent", "ex:b ex:age 4", "ex:c ex:list ( )", "( ) 1 ex:a", "( ) 2 ex:b",
-            "ex:c ex:none …nil", "ex:c ex:a,b true",
+            "ex:a rdf:type ex:Person", "ex:a rdfs:label “Ann”@en", "ex:a rdfs:label “Anna”", "ex:a ex:knows ex:b", "ex:a ex:likes ex:b", "ex:a ex:knows ex:c",
+            "ex:b ex:address []", "[] ex:city “Ghent”", "ex:b ex:age 4", "ex:c ex:list []", "[] rdf:first ex:a", "[] rdf:rest []", "[] rdf:first ex:b", "[] rdf:rest rdf:nil",
+            "ex:c ex:none rdf:nil", "ex:c ex:a,b true",
         ])
-        #expect(graph.nodes.first { $0.label == "ex:Person" }?.kind == .type)
+        // One arrow for each statement, and one node for each name or value.
+        #expect(graph.edges.count == 16 && graph.nodes.count == 13)
         #expect(graph.total == graph.nodes.count)
+        #expect(graph.nodes.filter(\.isSchema).isEmpty)
+    }
+
+    /// The example of a simple ontology: every statement about a property is an arrow from that property.
+    @Test func drawsSchemas() {
+        let graph = RDFGraph(header + """
+            ex:curry ex:basedOn ex:milk . ex:sebastian a ex:Allergic ; ex:eats ex:curry .
+            ex:Allergic rdfs:subClassOf ex:Pitiable . ex:basedOn rdfs:domain ex:Thai ; rdfs:range ex:Nutty ; rdfs:subPropertyOf ex:hasIngredient .
+            ex:hasIngredient a rdfs:ContainerMembershipProperty .
+            """, language: .turtle)
+        #expect(links(graph) == [
+            "ex:curry ex:basedOn ex:milk", "ex:sebastian rdf:type ex:Allergic", "ex:sebastian ex:eats ex:curry", "ex:Allergic rdfs:subClassOf ex:Pitiable",
+            "ex:basedOn rdfs:domain ex:Thai", "ex:basedOn rdfs:range ex:Nutty", "ex:basedOn rdfs:subPropertyOf ex:hasIngredient",
+            "ex:hasIngredient rdf:type rdfs:ContainerMembershipProperty",
+        ])
+        #expect(Set(graph.nodes.filter(\.isSchema).map(\.label)) == ["ex:Allergic", "ex:Pitiable", "ex:basedOn", "ex:Thai", "ex:Nutty", "ex:hasIngredient", "rdfs:ContainerMembershipProperty"])
+        #expect(graph.edges.filter(\.isSchema).count == 5 && graph.edges.filter(\.rises).count == 6)
+    }
+
+    @Test func namesValuesLikeTurtle() {
+        let graph = RDFGraph(header + """
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a ex:p "27"^^xsd:integer, "1999-08-16"^^xsd:date, "4", 4, 2.50, "Bedford"^^xsd:string, "Bedford", "x"^^<http://types.example.org/things/odd>, <http://www.example.org/staffid85740> .
+            """, language: .turtle)
+        #expect(graph.nodes.dropFirst().map(\.label) == [
+            "“27”^^xsd:integer", "“1999-08-16”^^xsd:date", "“4”", "4", "2.50", "“Bedford”", "“x”^^\nhttp://types.example.org/things/\nodd", "http://www.example.org/\nstaffid85740",
+        ])
     }
 
     @Test func hidesTypesAndValues() {
@@ -249,9 +278,10 @@ struct RDFGraphTests {
         #expect(graph.nodes[0].types == ["ex:P", "ex:Q"])
     }
 
-    @Test func sameValueTwiceIsTwoNodes() {
-        let graph = RDFGraph(header + "ex:a ex:p 1 . ex:b ex:p 1 . ex:a ex:p 1 .", language: .turtle)
-        #expect(graph.nodes.count == 4 && graph.edges.count == 2)
+    /// Equal values are one node, as two films from “1999” share it. The same statement again adds nothing.
+    @Test func sameValueIsOneNode() {
+        let graph = RDFGraph(header + "ex:a ex:p 1 . ex:b ex:p 1 . ex:a ex:p 1 . ex:a ex:p \"1\" .", language: .turtle)
+        #expect(graph.nodes.count == 4 && graph.edges.count == 3)
     }
 
     /// While a statement is being typed, the ones around it stay.
@@ -264,7 +294,7 @@ struct RDFGraphTests {
     @Test func readsTrigAndNQuads() {
         #expect(links(RDFGraph(header + "ex:g { ex:a ex:p ex:b } ex:c ex:p ex:d .", language: .trig)) == ["ex:a ex:p ex:b", "ex:c ex:p ex:d"])
         let quads = RDFGraph("<http://e/x/a> <http://e/x#p> \"o\\u00e9\" <http://e/g> .", language: .ntriples)
-        #expect(links(quads) == ["…a …p oé"])
+        #expect(links(quads) == ["http://e/x/a http://e/x#p “oé”"])
     }
 
     @Test func resolvesRelativeNames() {
@@ -286,7 +316,7 @@ struct RDFGraphTests {
 
     @Test func layoutKeepsBoxesApartAndKnownOnesInPlace() {
         let sizes = [CGSize](repeating: CGSize(width: 90, height: 28), count: 24)
-        let edges = (1..<24).map { (from: $0 / 3, to: $0, length: 150.0) }
+        let edges = (1..<24).map { RDFLayout.Link(from: $0 / 3, to: $0, label: CGSize(width: 60, height: 12)) }
         let places = RDFLayout.places(sizes: sizes, edges: edges)
         for i in 0..<24 {
             for j in 0..<i { #expect(abs(places[i].x - places[j].x) >= 90 || abs(places[i].y - places[j].y) >= 28) }
@@ -294,8 +324,31 @@ struct RDFGraphTests {
         #expect(places == RDFLayout.places(sizes: sizes, edges: edges))
         let known = Dictionary(uniqueKeysWithValues: (0..<23).map { ($0, places[$0]) })
         let after = RDFLayout.places(sizes: sizes, edges: edges, known: known)
-        #expect((0..<23).allSatisfy { hypot(after[$0].x - places[$0].x, after[$0].y - places[$0].y) < 60 })
+        #expect(Array(after.prefix(23)) == Array(places.prefix(23)))
         #expect(RDFLayout.places(sizes: [], edges: []).isEmpty)
+    }
+
+    @Test func layoutRunsStraight() {
+        // A lecturer with a type, a name and a course, which has a title and a type.
+        let sizes = [CGSize](repeating: CGSize(width: 90, height: 28), count: 6), label = CGSize(width: 50, height: 12)
+        let edges = [(0, 1), (0, 2), (0, 3), (3, 4), (3, 5)].map { RDFLayout.Link(from: $0.0, to: $0.1, label: label) }
+        let places = RDFLayout.places(sizes: sizes, edges: edges)
+        let areStraight = edges.allSatisfy { places[$0.from].x == places[$0.to].x || places[$0.from].y == places[$0.to].y }
+        #expect(areStraight, "\(places)")
+        // What is more general stands above.
+        let classes = (1..<4).map { RDFLayout.Link(from: $0 - 1, to: $0, label: label, rises: true) }
+        let tower = RDFLayout.places(sizes: Array(sizes.prefix(4)), edges: classes)
+        #expect((1..<4).allSatisfy { tower[$0].y < tower[$0 - 1].y && tower[$0].x == tower[0].x }, "\(tower)")
+        // A new node goes straight beside what it is linked to, and never on something else.
+        let more = RDFLayout.places(sizes: sizes + [sizes[0]], edges: edges + [RDFLayout.Link(from: 6, to: 2, label: label)], known: Dictionary(uniqueKeysWithValues: places.enumerated().map { ($0, $1) }))
+        #expect(more[6].x == more[2].x || more[6].y == more[2].y)
+        #expect((0..<6).allSatisfy { abs(more[$0].x - more[6].x) >= 90 || abs(more[$0].y - more[6].y) >= 28 })
+    }
+
+    @Test func findsWhatALineRunsThrough() {
+        let box = CGRect(x: 10, y: 10, width: 20, height: 10)
+        #expect(RDFLayout.hits(box, CGPoint(x: 0, y: 15), CGPoint(x: 50, y: 15)) && RDFLayout.hits(box, CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 30)))
+        #expect(!RDFLayout.hits(box, CGPoint(x: 0, y: 5), CGPoint(x: 50, y: 5)) && !RDFLayout.hits(box, CGPoint(x: 0, y: 15), CGPoint(x: 9, y: 15)))
     }
 }
 

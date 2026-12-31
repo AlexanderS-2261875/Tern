@@ -78,9 +78,38 @@ enum SmokeTest {
         await pause(200)
     }
 
+    /// The graphs of a lecture on RDF, to be laid beside what Tern makes of them.
+    private static let lecture: [(name: String, text: String)] = [
+        ("slide-06", "@prefix : <http://uhasselt.be/> .\n:John_Doe a :Lecturer ; :has_name \"John Doe\" ; :teaches :INFO_H_509 .\n:INFO_H_509 :title \"XML Technologies\" ; a :course ."),
+        ("slide-04", "@prefix : <http://e.org/> .\n:vincent_donofrio :has_name \"Vincent D'Onofrio\" ; :starred_in :thirteenth_floor, :law_and_order .\n:law_and_order a :tv_show .\n:thirteenth_floor a :movie ; :released_in \"1999\" ; :same_plot_as :the_matrix .\n:the_matrix a :movie ; :released_in \"1999\" ."),
+        ("slide-09", "<http://uniprot.org/#genome> <http://uhasselt.be/#occurs_in> <http://webster.com/#molecular_biology> ; <http://uhasselt.be/#encoded_by> <tag:DNA> ."),
+        ("slide-13", "@prefix ex: <http://www.example.org/> .\nex:staffid85740 ex:address [ ex:street \"1501 Grant Avenue\" ; ex:city \"Bedford\" ; ex:state \"Massachusetts\" ; ex:postalcode \"0173\" ] ."),
+        ("slide-15", "@prefix ex: <http://www.example.org/> . @prefix uh: <http://uhasselt.be/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\nuh:webinf ex:title \"Web Information Systems\"@en, \"Webinformatiesystemen\"@nl .\nex:staffid85740 ex:age \"27\"^^xsd:integer ."),
+        ("slide-18", "@prefix uh: <http://uhasselt.be/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\nuh:course509 uh:students [ a rdf:Bag ; rdf:_1 uh:amy ; rdf:_2 uh:mohamed ; rdf:_3 uh:john ] ."),
+        ("slide-19", "@prefix uh: <http://uhasselt.be/> .\nuh:course509 uh:students ( uh:amy uh:mohamed uh:john ) ."),
+        ("slide-20", "@prefix ex: <http://www.example.org/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\nex:item10245 ex:weight 2.4 .\nex:triple123 a rdf:Statement ; rdf:subject ex:item10245 ; rdf:predicate ex:weight ; rdf:object 2.4 ; ex:createdBy ex:staffid85740 ."),
+        ("slide-59", "@prefix ex: <http://www.example.org/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:vegetableThaiCurry ex:thaiDishBasedOn ex:coconutMilk .\nex:sebastian a ex:AllergicToNuts ; ex:eats ex:vegetableThaiCurry .\nex:AllergicToNuts rdfs:subClassOf ex:Pitiable .\nex:thaiDishBasedOn rdfs:domain ex:Thai ; rdfs:range ex:Nutty ; rdfs:subPropertyOf ex:hasIngredient .\nex:hasIngredient a rdfs:ContainerMembershipProperty ."),
+        ("slide-65", "@prefix dbr: <http://dbpedia.org/resource/> . @prefix dbo: <http://dbpedia.org/ontology/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\ndbr:Bob_Dylan a dbo:Person ; rdfs:label \"Bob Dylan\"@en ; dbo:birthName \"Robert Allen Zimmerman\"@en ; dbo:birthDate \"1941-05-24\"^^xsd:date ; dbo:birthPlace <http://dbpedia.org/resource/Duluth,_Minnesota> ; dbo:award dbr:2016_Nobel_Prize_in_Literature ; dbo:spouse dbr:Sara_Dylan, dbr:Carolyn_Dennis ."),
+        ("slide-67", "@prefix dbr: <http://dbpedia.org/resource/> . @prefix dbo: <http://dbpedia.org/ontology/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> .\ndbr:Bob_Dylan a dbo:Person . dbo:Person rdfs:subClassOf dbo:Animal . dbo:Animal rdfs:subClassOf dbo:Eukaryote . dbo:Eukaryote rdfs:subClassOf dbo:Species . dbo:Species rdfs:subClassOf owl:Thing .\n<http://dbpedia.org/resource/Duluth,_Minnesota> a dbo:City . dbo:City rdfs:subClassOf dbo:Settlement . dbo:Settlement rdfs:subClassOf dbo:PopulatedPlace . dbo:PopulatedPlace rdfs:subClassOf dbo:Place . dbo:Place rdfs:subClassOf owl:Thing ."),
+        ("slide-74", "@prefix dbr: <http://dbpedia.org/resource/> . @prefix dbo: <http://dbpedia.org/ontology/> . @prefix ex: <http://e.org/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\ndbr:Bob_Dylan dbo:spouse dbr:Sara_Dylan .\n[] a rdf:Statement ; rdf:subject dbr:Bob_Dylan ; rdf:predicate dbo:spouse ; rdf:object dbr:Sara_Dylan ; ex:start \"1965-11-22\"^^xsd:date ; ex:end \"1977-06-29\"^^xsd:date ."),
+        ("both-ways", "@prefix ex: <http://e.org/> . @prefix foaf: <http://xmlns.com/foaf/0.1/> .\nex:ann foaf:knows ex:bob ; ex:likes ex:bob ; ex:trusts ex:ann . ex:bob foaf:knows ex:ann ."),
+    ]
+
+    private static func runLecture(_ shots: URL) async {
+        for (name, text) in lecture {
+            let viewer = RDFGraphViewer()
+            viewer.pane.appearance = NSAppearance(named: .aqua)
+            viewer.show(text, .turtle)
+            for _ in 0..<200 where viewer.places.isEmpty { await pause(20) }
+            guard let picture = viewer.pane.picture()?.tiffRepresentation, let data = NSBitmapImageRep(data: picture)?.representation(using: .png, properties: [:]) else { check(name, false); continue }
+            try? data.write(to: shots.appending(path: "rdf-\(name).png"))
+        }
+    }
+
     /// Prefixes that declare themselves, and the graph beside the text.
     private static func runRDF(_ model: AppModel, demo: URL, shots: URL) async {
         let file = demo.appending(path: "smoke.ttl")
+        await runLecture(shots)
         try? "# Demo\n\n@prefix ex: <http://example.org/> .\n\n".write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         NSApp.appearance = NSAppearance(named: .aqua)
@@ -135,16 +164,21 @@ enum SmokeTest {
 
         check("a turtle file has a graph", model.canPreview)
         model.togglePreview()
-        await pause(1500)
         let viewer = document.rdf
+        /// Laying a graph out takes a while in a debug build.
+        func wait(_ isDone: () -> Bool) async {
+            for _ in 0..<200 where !isDone() { await pause(50) }
+            await pause(300)
+        }
+        await wait { !viewer.places.isEmpty }
         check("the graph shows", viewer.pane.window != nil && viewer.graph.nodes.contains { $0.label == "ex:ann" }, viewer.graph.nodes.map(\.label))
         await shot("rdf-2-graph", shots)
-        let before = Dictionary(uniqueKeysWithValues: zip(viewer.graph.nodes.map(\.label), viewer.places))
+        let before = Dictionary(zip(viewer.graph.nodes.map(\.label), viewer.places)) { first, _ in first }
         view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
         await type("ex:eve foaf:knows ex:ann .\n")
-        await pause(1500)
+        await wait { viewer.graph.nodes.contains { $0.label == "ex:eve" } }
         check("the graph follows typing", viewer.graph.nodes.contains { $0.label == "ex:eve" })
-        let after = Dictionary(uniqueKeysWithValues: zip(viewer.graph.nodes.map(\.label), viewer.places))
+        let after = Dictionary(zip(viewer.graph.nodes.map(\.label), viewer.places)) { first, _ in first }
         check("and what was there stays", ["ex:ann", "ex:bob", "ex:Person"].allSatisfy { hypot(after[$0]!.x - before[$0]!.x, after[$0]!.y - before[$0]!.y) < 60 })
         // A click on a node finds it in the text.
         if let bob = viewer.graph.nodes.firstIndex(where: { $0.label == "ex:bob" }), let window = viewer.pane.window {
@@ -165,7 +199,7 @@ enum SmokeTest {
         viewer.showsTypes = false
         viewer.arrange()
         NSApp.appearance = NSAppearance(named: .darkAqua)
-        await pause(1000)
+        await wait { viewer.graph.nodes.contains { !$0.types.isEmpty } }
         await shot("rdf-4-dark", shots)
         let picture = viewer.pane.picture()
         check("a picture can be copied", (picture?.size.width ?? 0) > 100)

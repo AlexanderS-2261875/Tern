@@ -15,7 +15,9 @@ final class RDFGraphViewer {
 
     /// Called with the place in the text of a node that was clicked.
     @ObservationIgnored var onChoose: (NSRange) -> Void = { _ in }
-    @ObservationIgnored fileprivate(set) var places: [CGPoint] = []
+    @ObservationIgnored fileprivate(set) var places: [CGPoint] = [] { didSet { drawnLines = nil } }
+    /// How the arrows run, until something moves.
+    @ObservationIgnored private var drawnLines: [Line]?
     @ObservationIgnored fileprivate var sizes: [CGSize] = []
     @ObservationIgnored private(set) var zoom: CGFloat = 1
     /// Where the middle of the graph is drawn.
@@ -49,13 +51,13 @@ final class RDFGraphViewer {
             let graph = await Self.read(source.text, source.language, showsTypes, showsValues)
             guard !Task.isCancelled, let self else { return }
             let sizes = graph.nodes.map(Pane.size)
-            let edges = graph.edges.map { (from: $0.from, to: $0.to, length: Pane.length(of: $0, sizes)) }
+            let edges = graph.edges.map { RDFLayout.Link(from: $0.from, to: $0.to, label: Pane.size($0), rises: $0.rises) }
             let known = keepsPlaces ? knownPlaces(in: graph) : [:]
             let places = await Self.arrange(sizes, edges, known)
             guard !Task.isCancelled else { return }
             hovered = nil
-            (self.sizes, self.places) = (sizes, places)
             self.graph = graph
+            (self.sizes, self.places) = (sizes, places)
             pane.setAccessibilityLabel("Graph with \(graph.nodes.count) nodes and \(graph.edges.count) links")
             if isFitted { fit() }
             pane.needsDisplay = true
@@ -80,7 +82,7 @@ final class RDFGraphViewer {
     }
 
     @concurrent
-    private nonisolated static func arrange(_ sizes: [CGSize], _ edges: [(from: Int, to: Int, length: Double)], _ known: [Int: CGPoint]) async -> [CGPoint] {
+    private nonisolated static func arrange(_ sizes: [CGSize], _ edges: [RDFLayout.Link], _ known: [Int: CGPoint]) async -> [CGPoint] {
         RDFLayout.places(sizes: sizes, edges: edges, known: known)
     }
 
@@ -91,7 +93,163 @@ final class RDFGraphViewer {
     }
 
     /// Everything there is, in the graph's own coordinates.
-    fileprivate var extent: CGRect { places.indices.reduce(CGRect.null) { $0.union(frame($1)) }.insetBy(dx: -24, dy: -24) }
+    fileprivate var extent: CGRect {
+        lines.reduce(places.indices.reduce(CGRect.null) { $0.union(frame($1)) }) { $0.union($1.words).union($1.path.bounds) }.insetBy(dx: -24, dy: -24)
+    }
+
+    // MARK: Arrows
+
+    /// How one arrow is drawn.
+    fileprivate struct Line {
+        let path: NSBezierPath
+        let tip: CGPoint
+        /// Where it comes from as it arrives, for the arrowhead.
+        let before: CGPoint
+        /// The middle of its text, and how that is turned.
+        var middle = CGPoint.zero
+        var angle: CGFloat = 0
+        /// Around the text.
+        var words = CGRect.null
+        fileprivate let start: CGPoint, control: CGPoint, side: CGFloat
+        fileprivate let isLoop: Bool
+
+        fileprivate func point(_ t: CGFloat) -> CGPoint {
+            let u = 1 - t
+            return CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * tip.x, y: u * u * start.y + 2 * u * t * control.y + t * t * tip.y)
+        }
+    }
+
+    fileprivate var lines: [Line] {
+        if let drawnLines { return drawnLines }
+        let lines = makeLines()
+        drawnLines = lines
+        return lines
+    }
+
+    private func makeLines() -> [Line] {
+        guard sizes.count == places.count, graph.nodes.count == places.count else { return [] }
+        let frames = places.indices.map(frame)
+        // Statements between the same two nodes each have an arrow, and bend away from each other.
+        var counts: [[Int]: Int] = [:], used: [[Int]: Int] = [:], widths: [[Int]: CGFloat] = [:]
+        for edge in graph.edges {
+            let pair = [min(edge.from, edge.to), max(edge.from, edge.to)]
+            counts[pair, default: 0] += 1
+            widths[pair] = max(widths[pair] ?? 0, Pane.size(edge).width)
+        }
+        var lines = graph.edges.map { edge in
+            let pair = [min(edge.from, edge.to), max(edge.from, edge.to)], place = used[pair, default: 0]
+            used[pair] = place + 1
+            return Self.line(edge, frames, place: place, of: counts[pair]!, words: widths[pair]!)
+        }
+        // Texts keep clear of nodes, of each other, and if they can also of other arrows.
+        let isSmall = lines.count <= 200
+        // Beside a line down there is the least choice, so those texts come first.
+        let isLevel = lines.map { abs($0.tip.y - $0.start.y) < abs($0.tip.x - $0.start.x) * 2.5 }
+        var texts: [CGRect] = []
+        for i in lines.indices.filter({ !isLevel[$0] }) + lines.indices.filter({ isLevel[$0] }) {
+            let line = lines[i], size = Pane.size(graph.edges[i])
+            let around = line.path.bounds.insetBy(dx: -size.width - 12, dy: -size.width - 12)
+            let boxes = frames.filter { $0.intersects(around) }, words = texts.filter { $0.intersects(around) }
+            let others = isSmall ? lines.indices.filter { $0 != i && lines[$0].path.bounds.insetBy(dx: -1, dy: -1).intersects(around) } : []
+            var best: (cost: Double, middle: CGPoint, angle: CGFloat, pieces: [CGRect])?
+            search: for (order, t) in [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].enumerated() {
+                for flips in [false, true] {
+                    let (middle, angle) = Self.spot(on: line, at: t, size, flips: flips), pieces = Self.pieces(size, middle, angle)
+                    var cost = Double(order) * 0.3 + (flips ? 0.5 : 0)
+                    for piece in pieces {
+                        for box in boxes where box.intersects(piece) { cost += 10 }
+                        for word in words where word.intersects(piece) { cost += 8 }
+                        for other in others where RDFLayout.hits(piece, lines[other].start, lines[other].tip) { cost += 2 }
+                    }
+                    if best == nil || cost < best!.cost { best = (cost, middle, angle, pieces) }
+                    // Nothing later can be better.
+                    if best!.cost <= Double(order) * 0.3 { break search }
+                }
+            }
+            guard let best else { continue }
+            (lines[i].middle, lines[i].angle) = (best.middle, best.angle)
+            lines[i].words = best.pieces.reduce(CGRect.null) { $0.union($1) }
+            texts += best.pieces
+        }
+        return lines
+    }
+
+    private static func line(_ edge: RDFGraph.Edge, _ frames: [CGRect], place: Int, of count: Int, words: CGFloat) -> Line {
+        let from = frames[edge.from], to = frames[edge.to], path = NSBezierPath()
+        if edge.from == edge.to {
+            // Out at the top and back in beside it.
+            let a = CGPoint(x: from.midX - 12, y: from.minY), b = CGPoint(x: from.midX + 12, y: from.minY), high = 44 + CGFloat(place) * 26
+            path.move(to: a)
+            path.curve(to: b, controlPoint1: CGPoint(x: a.x - 22, y: a.y - high), controlPoint2: CGPoint(x: b.x + 22, y: b.y - high))
+            return Line(path: path, tip: b, before: CGPoint(x: b.x + 22, y: b.y - high), start: a, control: CGPoint(x: from.midX, y: from.minY - high * 1.5), side: 1, isLoop: true)
+        }
+        // The same way for both directions, so that they do not bend onto each other.
+        // Side by side, three or more lines down need room for the words between them.
+        let isSteep = abs(to.midY - from.midY) > abs(to.midX - from.midX) * 2.5
+        let sign: CGFloat = edge.from < edge.to ? 1 : -1, bend = (CGFloat(place) - CGFloat(count - 1) / 2) * (isSteep && count > 2 ? words * 2 + 50 : 48) * sign
+        var start = CGPoint(x: from.midX, y: from.midY), end = CGPoint(x: to.midX, y: to.midY)
+        let length = max(1, hypot(end.x - start.x, end.y - start.y))
+        var control = CGPoint(x: (start.x + end.x) / 2 - (end.y - start.y) / length * bend, y: (start.y + end.y) / 2 + (end.x - start.x) / length * bend)
+        (start, end) = (border(of: from, towards: control), border(of: to, towards: control))
+        if bend == 0 {
+            func isFree(_ a: CGPoint, _ b: CGPoint) -> Bool {
+                !frames.indices.contains { $0 != edge.from && $0 != edge.to && RDFLayout.hits(frames[$0].insetBy(dx: -2, dy: -2), a, b) }
+            }
+            if !isFree(start, end) {
+                // From side to side it may get past what is in the way.
+                let isRight = to.midX > from.midX, isDown = to.midY > from.midY
+                let across = (CGPoint(x: isRight ? from.maxX : from.minX, y: from.midY), CGPoint(x: isRight ? to.minX : to.maxX, y: to.midY))
+                let down = (CGPoint(x: from.midX, y: isDown ? from.maxY : from.minY), CGPoint(x: to.midX, y: isDown ? to.minY : to.maxY))
+                if (across.1.x - across.0.x) * (isRight ? 1 : -1) > 20, isFree(across.0, across.1) { (start, end) = across }
+                else if (down.1.y - down.0.y) * (isDown ? 1 : -1) > 20, isFree(down.0, down.1) { (start, end) = down }
+            }
+            control = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        }
+        path.move(to: start)
+        if bend == 0 {
+            path.line(to: end)
+        } else {
+            path.curve(to: end, controlPoint1: CGPoint(x: start.x + (control.x - start.x) * 2 / 3, y: start.y + (control.y - start.y) * 2 / 3),
+                       controlPoint2: CGPoint(x: end.x + (control.x - end.x) * 2 / 3, y: end.y + (control.y - end.y) * 2 / 3))
+        }
+        // Text goes on the outside of a bend: 1 is above, or right of a line down.
+        let outX = control.x - (start.x + end.x) / 2, outY = control.y - (start.y + end.y) / 2
+        let side: CGFloat = bend == 0 ? 1 : (abs(end.x - start.x) < abs(end.y - start.y) * 0.4 ? outX >= 0 : outY <= 0) ? 1 : -1
+        return Line(path: path, tip: end, before: bend == 0 ? start : control, start: start, control: control, side: side, isLoop: false)
+    }
+
+    /// Beside the line: along it, or level when the line is steep.
+    private static func spot(on line: Line, at t: CGFloat, _ size: CGSize, flips: Bool) -> (CGPoint, CGFloat) {
+        let point = line.point(t), side = flips ? -line.side : line.side
+        if line.isLoop { return (CGPoint(x: line.point(0.5).x, y: line.path.bounds.minY - size.height / 2 - 1), 0) }
+        var x = line.tip.x - line.start.x, y = line.tip.y - line.start.y
+        if x < 0 { (x, y) = (-x, -y) }
+        guard abs(y) < x * 2.5 else {
+            // Far enough aside that a leaning line does not run into the text.
+            let lean = abs(y) > 0 ? x / abs(y) * size.height / 2 : 0
+            return (CGPoint(x: point.x + side * (size.width / 2 + 9 + lean), y: point.y), 0)
+        }
+        let length = max(1, hypot(x, y)), away = size.height / 2 + 2
+        return (CGPoint(x: point.x + y / length * away * side, y: point.y - x / length * away * side), atan2(y, x))
+    }
+
+    /// A turned text as a row of small boxes.
+    private static func pieces(_ size: CGSize, _ middle: CGPoint, _ angle: CGFloat) -> [CGRect] {
+        if angle == 0 { return [CGRect(x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width, height: size.height)] }
+        let count = max(1, Int((size.width / size.height).rounded(.up))), step = size.width / CGFloat(count), box = size.height * 0.8
+        return (0..<count).map { i in
+            let along = (CGFloat(i) + 0.5) * step - size.width / 2
+            return CGRect(x: middle.x + cos(angle) * along - box / 2, y: middle.y + sin(angle) * along - box / 2, width: box, height: box)
+        }
+    }
+
+    /// Where a line from the middle of a box to a point leaves the box.
+    private static func border(of box: CGRect, towards point: CGPoint) -> CGPoint {
+        let dx = point.x - box.midX, dy = point.y - box.midY
+        guard dx != 0 || dy != 0 else { return CGPoint(x: box.midX, y: box.midY) }
+        let scale = min(dx == 0 ? .infinity : box.width / 2 / abs(dx), dy == 0 ? .infinity : box.height / 2 / abs(dy), 1)
+        return CGPoint(x: box.midX + dx * scale, y: box.midY + dy * scale)
+    }
 
     func fit() {
         isFitted = true
@@ -155,38 +313,55 @@ final class RDFGraphViewer {
             if let owner, owner.isFitted { owner.fit() }
         }
 
-        private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .medium)
-        private static let smallFont = NSFont.systemFont(ofSize: 10)
+        private static let nameFont = Theme.font(size: 12)
+        private static let smallFont = Theme.font(size: 10)
+
+        // The look of a drawn RDF graph: grey boxes for resources, white ones with sharp corners for values, blue arrows,
+        // and light blue boxes with thin grey arrows for classes and properties.
+        private static let resource = (fill: Theme.color(light: 0xD9D9D9, dark: 0x43464D), line: Theme.color(light: 0x5F5F5F, dark: 0x8D929B))
+        private static let schema = (fill: Theme.color(light: 0xE7EFFA, dark: 0x1F3049), line: Theme.color(light: 0x4F86CC, dark: 0x6C9BD8))
+        private static let literal = (fill: Theme.color(light: 0xFFFFFF, dark: 0x1A1B1E), line: Theme.color(light: 0x6B6B6B, dark: 0x8D929B))
+        private static let arrow = (line: Theme.color(light: 0x4A80C0, dark: 0x6C9BD8), text: Theme.color(light: 0x2A5286, dark: 0xA3C4EE))
+        private static let schemaArrow = (line: Theme.color(light: 0x666666, dark: 0x8D929B), text: Theme.color(light: 0x333333, dark: 0xC3C7CE))
 
         private static func short(_ text: String, _ length: Int) -> String { text.count > length ? text.prefix(length - 1) + "…" : text }
-        private static func name(_ node: RDFGraph.Node) -> String { short(node.label.isEmpty ? "\"\"" : node.label, 34) }
-        private static func types(_ node: RDFGraph.Node) -> String { short(node.types.joined(separator: ", "), 40) }
-        private static func label(_ edge: RDFGraph.Edge) -> String {
-            short(edge.labels.prefix(3).joined(separator: ", ") + (edge.labels.count > 3 ? " +\(edge.labels.count - 3)" : ""), 48)
+
+        /// Long texts go over a few lines. All of it shows below when the pointer is on the node.
+        private static func name(_ node: RDFGraph.Node) -> String {
+            var lines: [String] = []
+            for part in node.label.split(separator: "\n") {
+                var line = ""
+                for word in part.split(separator: " ", omittingEmptySubsequences: false) {
+                    if !line.isEmpty, line.count + word.count >= 34 {
+                        lines.append(line)
+                        line = String(word)
+                    } else {
+                        line += (line.isEmpty ? "" : " ") + word
+                    }
+                }
+                lines.append(line)
+            }
+            return lines.prefix(4).map { short($0, 48) }.joined(separator: "\n") + (lines.count > 4 ? "…" : "")
         }
 
+        private static func types(_ node: RDFGraph.Node) -> String { short(node.types.map { $0.replacing("\n", with: "") }.joined(separator: ", "), 40) }
+
+        private static let centered: NSParagraphStyle = {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            return style
+        }()
+
         fileprivate static func size(_ node: RDFGraph.Node) -> CGSize {
-            var size = (name(node) as NSString).size(withAttributes: [.font: nameFont])
+            var size = node.kind == .blank ? CGSize(width: 40, height: 12) : (name(node) as NSString).size(withAttributes: [.font: nameFont])
             if !node.types.isEmpty {
                 let types = (types(node) as NSString).size(withAttributes: [.font: smallFont])
                 size = CGSize(width: max(size.width, types.width), height: size.height + types.height)
             }
-            return CGSize(width: max(30, size.width.rounded(.up) + 20), height: size.height.rounded(.up) + 10)
+            return CGSize(width: max(30, size.width.rounded(.up) + 14), height: size.height.rounded(.up) + (node.kind == .blank ? 6 : 9))
         }
 
-        /// Long enough to read what is written on it.
-        fileprivate static func length(of edge: RDFGraph.Edge, _ sizes: [CGSize]) -> Double {
-            (label(edge) as NSString).size(withAttributes: [.font: smallFont]).width + (sizes[edge.from].width + sizes[edge.to].width) / 2 + 40
-        }
-
-        private static func color(_ kind: RDFGraph.Kind) -> NSColor {
-            switch kind {
-            case .resource: Theme.color(for: .function)
-            case .type: Theme.accent
-            case .blank: Theme.secondary
-            case .literal: Theme.color(for: .string)
-            }
-        }
+        fileprivate static func size(_ edge: RDFGraph.Edge) -> CGSize { (edge.label as NSString).size(withAttributes: [.font: smallFont]) }
 
         override func draw(_ dirtyRect: NSRect) {
             Theme.background.setFill()
@@ -207,108 +382,67 @@ final class RDFGraphViewer {
                 near.insert(hovered)
                 for edge in graph.edges where edge.from == hovered || edge.to == hovered { near.formUnion([edge.from, edge.to]) }
             }
-            let pairs = Set(graph.edges.map { [$0.from, $0.to] })
-            var labels: [(edge: RDFGraph.Edge, spots: [CGPoint], isLit: Bool)] = []
-            for edge in graph.edges {
+            let lines = viewer.lines
+            for (edge, line) in zip(graph.edges, lines) where line.path.bounds.insetBy(dx: -8, dy: -8).intersects(visible) {
                 let isLit = edge.from == hovered || edge.to == hovered
                 context.setAlpha(hovered == nil || isLit ? 1 : 0.2)
-                let spots = line(edge, bends: edge.from != edge.to && pairs.contains([edge.to, edge.from]), isLit: isLit, visible: visible)
-                if !spots.isEmpty { labels.append((edge, spots, isLit)) }
-            }
-            // From far away the words are only specks.
-            if viewer.zoom > 0.3 {
-                var taken = graph.nodes.indices.map(viewer.frame).filter { $0.intersects(visible) }
-                for (edge, spots, isLit) in labels {
-                    // The first spot on the line where nothing is in the way, or else the middle.
-                    let size = (Self.label(edge) as NSString).size(withAttributes: [.font: Self.smallFont])
-                    func box(_ spot: CGPoint) -> CGRect { CGRect(x: spot.x - size.width / 2, y: spot.y - size.height / 2, width: size.width, height: size.height) }
-                    let middle = spots.first { spot in !taken.contains { $0.intersects(box(spot)) } } ?? spots[0]
-                    taken.append(box(middle))
-                    context.setAlpha(hovered == nil || isLit ? 1 : 0.2)
-                    write(Self.label(edge), Self.smallFont, isLit ? Theme.text : Theme.secondary, middle: middle, plate: true)
-                }
+                (edge.isSchema ? Self.schemaArrow : Self.arrow).line.setStroke()
+                // Never thinner than can be seen from far away.
+                let width = max((edge.isSchema ? 0.9 : 1.5) + (isLit ? 0.6 : 0), 0.6 / viewer.zoom)
+                line.path.lineWidth = width
+                line.path.stroke()
+                head(at: line.tip, from: line.before, width)
             }
             for (i, node) in graph.nodes.enumerated() {
                 let frame = viewer.frame(i)
                 guard frame.intersects(visible) else { continue }
-                context.setAlpha(hovered == nil || near.contains(i) ? 1 : 0.25)
-                let color = Self.color(node.kind), radius = node.kind == .literal ? 3 : frame.height / 2
-                let box = NSBezierPath(roundedRect: frame, xRadius: min(radius, 15), yRadius: min(radius, 15))
+                let color = node.kind == .literal ? Self.literal : node.isSchema ? Self.schema : Self.resource
+                let radius: CGFloat = node.kind == .literal ? 0 : 4, box = NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius)
+                // Arrows must not shine through a faded box.
+                context.setAlpha(1)
                 Theme.background.setFill()
                 box.fill()
-                color.withAlphaComponent(i == hovered ? 0.28 : 0.13).setFill()
+                context.setAlpha(hovered == nil || near.contains(i) ? 1 : 0.25)
+                color.fill.setFill()
                 box.fill()
-                color.withAlphaComponent(i == hovered ? 1 : 0.6).setStroke()
-                box.lineWidth = max(i == hovered ? 1.5 : 1, 0.6 / viewer.zoom)
+                color.line.setStroke()
+                box.lineWidth = max(i == hovered ? 2 : 0.8, 0.6 / viewer.zoom)
                 box.stroke()
                 let isTyped = !node.types.isEmpty
                 write(Self.name(node), Self.nameFont, Theme.text, middle: CGPoint(x: frame.midX, y: frame.midY - (isTyped ? 6 : 0)))
-                if isTyped { write(Self.types(node), Self.smallFont, Theme.accent, middle: CGPoint(x: frame.midX, y: frame.midY + 8)) }
+                if isTyped { write(Self.types(node), Self.smallFont, Self.arrow.text, middle: CGPoint(x: frame.midX, y: node.kind == .blank ? frame.midY : frame.maxY - 11)) }
+            }
+            // From far away the words are only specks.
+            if viewer.zoom > 0.3 {
+                for (edge, line) in zip(graph.edges, lines) where line.words.intersects(visible) {
+                    context.setAlpha(hovered == nil || edge.from == hovered || edge.to == hovered ? 1 : 0.2)
+                    write(edge.label, Self.smallFont, (edge.isSchema ? Self.schemaArrow : Self.arrow).text, middle: line.middle, angle: line.angle)
+                }
             }
             context.setAlpha(1)
         }
 
-        private func write(_ text: String, _ font: NSFont, _ color: NSColor, middle: CGPoint, plate: Bool = false) {
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        private func write(_ text: String, _ font: NSFont, _ color: NSColor, middle: CGPoint, angle: CGFloat = 0) {
+            guard !text.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: Self.centered]
             let size = (text as NSString).size(withAttributes: attributes)
-            let origin = CGPoint(x: middle.x - size.width / 2, y: middle.y - size.height / 2)
-            if plate {
-                Theme.background.withAlphaComponent(0.88).setFill()
-                NSBezierPath(roundedRect: CGRect(origin: origin, size: size).insetBy(dx: -3, dy: 0), xRadius: 3, yRadius: 3).fill()
-            }
-            (text as NSString).draw(at: origin, withAttributes: attributes)
+            context.saveGState()
+            context.translateBy(x: middle.x, y: middle.y)
+            context.rotate(by: angle)
+            (text as NSString).draw(in: CGRect(x: -size.width / 2 - 1, y: -size.height / 2, width: size.width + 2, height: size.height + 1), withAttributes: attributes)
+            context.restoreGState()
         }
 
-        /// Draws the arrow of a link, and returns where its label can go, the best place first.
-        private func line(_ edge: RDFGraph.Edge, bends: Bool, isLit: Bool, visible: CGRect) -> [CGPoint] {
-            let from = viewer.frame(edge.from), to = viewer.frame(edge.to)
-            guard from.union(to).insetBy(dx: -60, dy: -60).intersects(visible) else { return [] }
-            let path = NSBezierPath()
-            // Never thinner than can be seen from far away.
-            path.lineWidth = max(isLit ? 1.5 : 1, 0.6 / viewer.zoom)
-            let color = isLit ? Theme.accent : Theme.tertiary
-            color.setStroke()
-            color.setFill()
-            let start = CGPoint(x: from.midX, y: from.midY), end = CGPoint(x: to.midX, y: to.midY)
-            if edge.from == edge.to {
-                // Out at the top and back in beside it.
-                let a = CGPoint(x: from.midX - 12, y: from.minY), b = CGPoint(x: from.midX + 12, y: from.minY)
-                path.move(to: a)
-                path.curve(to: b, controlPoint1: CGPoint(x: a.x - 22, y: a.y - 44), controlPoint2: CGPoint(x: b.x + 22, y: b.y - 44))
-                path.stroke()
-                arrow(at: b, from: CGPoint(x: b.x + 22, y: b.y - 44))
-                return [CGPoint(x: from.midX, y: from.minY - 33)]
-            }
-            // Two links in opposite directions bend away from each other.
-            let length = max(1, hypot(end.x - start.x, end.y - start.y)), bend: CGFloat = bends ? 34 : 0
-            let control = CGPoint(x: (start.x + end.x) / 2 - (end.y - start.y) / length * bend, y: (start.y + end.y) / 2 + (end.x - start.x) / length * bend)
-            let a = Self.border(of: from, towards: control), b = Self.border(of: to, towards: control)
-            path.move(to: a)
-            path.curve(to: b, controlPoint1: CGPoint(x: a.x + (control.x - a.x) * 2 / 3, y: a.y + (control.y - a.y) * 2 / 3),
-                       controlPoint2: CGPoint(x: b.x + (control.x - b.x) * 2 / 3, y: b.y + (control.y - b.y) * 2 / 3))
-            path.stroke()
-            arrow(at: b, from: control)
-            return [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map { t in
-                let u = 1 - t, middle = bends ? control : CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-                return CGPoint(x: u * u * a.x + 2 * u * t * middle.x + t * t * b.x, y: u * u * a.y + 2 * u * t * middle.y + t * t * b.y)
-            }
-        }
-
-        private func arrow(at tip: CGPoint, from: CGPoint) {
-            let angle = atan2(tip.y - from.y, tip.x - from.x)
-            let head = NSBezierPath()
-            head.move(to: tip)
-            for side in [-0.42, 0.42] { head.line(to: CGPoint(x: tip.x - cos(angle + side) * 8, y: tip.y - sin(angle + side) * 8)) }
-            head.close()
-            head.fill()
-        }
-
-        /// Where a line from the middle of a box to a point leaves the box.
-        private static func border(of box: CGRect, towards point: CGPoint) -> CGPoint {
-            let dx = point.x - box.midX, dy = point.y - box.midY
-            guard dx != 0 || dy != 0 else { return CGPoint(x: box.midX, y: box.midY) }
-            let scale = min(dx == 0 ? .infinity : box.width / 2 / abs(dx), dy == 0 ? .infinity : box.height / 2 / abs(dy), 1)
-            return CGPoint(x: box.midX + dx * scale, y: box.midY + dy * scale)
+        /// An open arrowhead, in the color of the line.
+        private func head(at tip: CGPoint, from: CGPoint, _ width: CGFloat) {
+            let angle = atan2(tip.y - from.y, tip.x - from.x), head = NSBezierPath()
+            func corner(_ side: CGFloat) -> CGPoint { CGPoint(x: tip.x - cos(angle + side) * 8, y: tip.y - sin(angle + side) * 8) }
+            head.move(to: corner(-0.45))
+            head.line(to: tip)
+            head.line(to: corner(0.45))
+            head.lineWidth = width
+            head.lineJoinStyle = .miter
+            head.stroke()
         }
 
         // MARK: Pointer
