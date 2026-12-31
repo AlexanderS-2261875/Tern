@@ -116,7 +116,7 @@ private struct EditorCommands: Commands {
         CommandGroup(before: .sidebar) {
             Button("Output") { model.showsOutput.toggle() }.keyboardShortcut("j")
             Button("Terminal") { model.toggleTerminal() }.keyboardShortcut("t")
-            Button("Markdown Preview") { model.togglePreview() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(!model.canPreview)
+            Button(model.active.map { RDFGraph.reads($0.language) } == true ? "RDF Graph" : "Markdown Preview") { model.togglePreview() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(!model.canPreview)
             Button("Wrap Lines") { model.active.map { $0.editor.setWraps(!$0.editor.wraps) } }
                 .keyboardShortcut("z", modifiers: .option).disabled(model.active == nil)
             Divider()

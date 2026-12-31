@@ -25,7 +25,7 @@ final class Document: Identifiable {
     var line = 1
     var column = 1
     var choice = EnvironmentChoice.none
-    /// Markdown files can show how they will read, beside the text.
+    /// Markdown files can show how they will read, and RDF files their graph, beside the text.
     var showsPreview = false
     /// Goes up with every change to the text, for views that follow it.
     var textVersion = 0
@@ -42,6 +42,8 @@ final class Document: Identifiable {
     @ObservationIgnored private var draftID = UUID()
     @ObservationIgnored private var draft: Task<Void, Never>?
     @ObservationIgnored private(set) lazy var editor = EditorController(document: self)
+    /// The graph an RDF file describes, once it is asked for.
+    @ObservationIgnored private(set) lazy var rdf = RDFGraphViewer()
     /// Set for a picture, which is looked at instead of edited.
     @ObservationIgnored private(set) var viewer: ImageViewer?
 

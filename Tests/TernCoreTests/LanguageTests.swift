@@ -170,6 +170,135 @@ struct TurtleCheckerTests {
     }
 }
 
+struct PrefixTests {
+    /// Types `text` up to the bar and returns the file as it is afterwards.
+    private func declared(_ marked: String, _ language: Language = .turtle) -> String? {
+        let ns = marked as NSString, caret = ns.range(of: "|").location
+        let text = ns.replacingOccurrences(of: "|", with: "")
+        let start = (text as NSString).substring(to: caret).lastIndex { $0.isWhitespace }.map { NSRange(...$0, in: text).length } ?? 0
+        guard let edit = Prefixes.declarations(for: NSRange(location: start, length: caret - start), in: text, language: language) else { return nil }
+        return (text as NSString).replacingCharacters(in: edit.range, with: edit.text)
+    }
+
+    private let rdfs = "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+
+    @Test func declaresWhatIsUsed() {
+        #expect(declared("rdfs:|") == rdfs + "\nrdfs:")
+        #expect(declared("@prefix ex: <http://e#> .\n\nex:a rdfs:| .") == "@prefix ex: <http://e#> .\n" + rdfs + "\nex:a rdfs: .")
+        #expect(declared("SELECT * { ?s rdfs:| }", .sparql) == "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n\nSELECT * { ?s rdfs: }")
+        // The comment a file starts with stays on top.
+        #expect(declared("# My file\n\nex:a rdfs:|") == "# My file\n\n" + rdfs + "\nex:a rdfs:")
+        // A declaration further down comes too late, and must not draw the new one there.
+        #expect(declared("ex:a skos:| 1 .\n@prefix ex: <http://e#> .")?.hasPrefix("@prefix skos:") == true)
+    }
+
+    @Test(arguments: [
+        "@prefix rdfs: <http://other#> .\nex:a rdfs:|", "@prefix a: <http://a#> . @prefix rdfs: <x> .\nrdfs:|", "ex:a nope:|", "# rdfs:|", "ex:a ex:p \"see rdfs:|\"",
+        "ex:a ex:p \"\"\"\nsee rdfs:|\"\"\"", "<http://rdfs:|>", "@prefix rdfs:|",
+    ])
+    func leavesAlone(_ marked: String) { #expect(declared(marked) == nil) }
+
+    @Test func commentedDeclarationsDoNotCount() {
+        #expect(!Prefixes.isDeclared("rdfs", in: "# @prefix rdfs: <http://a#> ."))
+        #expect(declared("rdfs:|", .ntriples) == nil)
+    }
+
+    @Test func pastedTextIsDeclaredTogether() throws {
+        let text = "ex:a a owl:Class ; rdfs:label \"x\" ; rdfs:comment \"y\" ."
+        let edit = try #require(Prefixes.declarations(for: NSRange(location: 0, length: text.utf16.count), in: text, language: .turtle))
+        #expect(edit.text == "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n" + rdfs + "\n")
+    }
+
+    @Test func endsDeclarations() {
+        func ending(_ text: String, _ language: Language = .turtle) -> String? { Prefixes.ending(at: text.utf16.count, in: text, language: language) }
+        #expect(ending("@prefix rdfs:") == " <http://www.w3.org/2000/01/rdf-schema#> .")
+        #expect(ending("PREFIX rdfs:") == " <http://www.w3.org/2000/01/rdf-schema#>")
+        #expect(ending("PREFIX rdfs:", .sparql) == " <http://www.w3.org/2000/01/rdf-schema#>")
+        #expect(ending("@prefix mine:") == nil)
+        #expect(Prefixes.ending(at: 13, in: "@prefix rdfs: <http://mine#> .", language: .turtle) == nil)
+        #expect(Prefixes.isDeclaring(at: 10, in: "@prefix rd") && !Prefixes.isDeclaring(at: 4, in: "ex:a"))
+    }
+}
+
+struct RDFGraphTests {
+    private let header = "@prefix ex: <http://ex.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+
+    private func links(_ graph: RDFGraph) -> Set<String> {
+        Set(graph.edges.map { "\(graph.nodes[$0.from].label) \($0.labels.joined(separator: ",")) \(graph.nodes[$0.to].label)" })
+    }
+
+    @Test func readsStatements() {
+        let graph = RDFGraph(header + """
+            ex:a a ex:Person ; rdfs:label "Ann"@en, "Anna" ; ex:knows ex:b, <http://ex.org/c> ; ex:likes ex:b .
+            ex:b ex:address [ ex:city "Ghent" ] ; ex:age 4 .
+            ex:c ex:list ( ex:a ex:b ) ; ex:none () ; ex:a\\,b true .
+            """, language: .turtle)
+        #expect(links(graph) == [
+            "ex:a a ex:Person", "ex:a rdfs:label Ann @en", "ex:a rdfs:label Anna", "ex:a ex:knows,ex:likes ex:b", "ex:a ex:knows ex:c",
+            "ex:b ex:address [ ]", "[ ] ex:city Ghent", "ex:b ex:age 4", "ex:c ex:list ( )", "( ) 1 ex:a", "( ) 2 ex:b",
+            "ex:c ex:none …nil", "ex:c ex:a,b true",
+        ])
+        #expect(graph.nodes.first { $0.label == "ex:Person" }?.kind == .type)
+        #expect(graph.total == graph.nodes.count)
+    }
+
+    @Test func hidesTypesAndValues() {
+        let text = header + "ex:a a ex:P, ex:Q ; ex:p 1 ; ex:q ex:b ."
+        let graph = RDFGraph(text, language: .turtle, showsTypes: false, showsValues: false)
+        #expect(links(graph) == ["ex:a ex:q ex:b"])
+        #expect(graph.nodes[0].types == ["ex:P", "ex:Q"])
+    }
+
+    @Test func sameValueTwiceIsTwoNodes() {
+        let graph = RDFGraph(header + "ex:a ex:p 1 . ex:b ex:p 1 . ex:a ex:p 1 .", language: .turtle)
+        #expect(graph.nodes.count == 4 && graph.edges.count == 2)
+    }
+
+    /// While a statement is being typed, the ones around it stay.
+    @Test(arguments: ["ex:x ex:", "ex:x", "ex:x ex:p [ ex:q", "ex:x ex:p \"open", "] )"])
+    func survivesMistakes(_ typed: String) {
+        let graph = RDFGraph(header + "ex:a ex:p ex:b .\n\(typed) .\nex:c ex:p ex:d .", language: .turtle)
+        #expect(links(graph).isSuperset(of: ["ex:a ex:p ex:b", "ex:c ex:p ex:d"]), "\(links(graph))")
+    }
+
+    @Test func readsTrigAndNQuads() {
+        #expect(links(RDFGraph(header + "ex:g { ex:a ex:p ex:b } ex:c ex:p ex:d .", language: .trig)) == ["ex:a ex:p ex:b", "ex:c ex:p ex:d"])
+        let quads = RDFGraph("<http://e/x/a> <http://e/x#p> \"o\\u00e9\" <http://e/g> .", language: .ntriples)
+        #expect(links(quads) == ["…a …p oé"])
+    }
+
+    @Test func resolvesRelativeNames() {
+        let graph = RDFGraph("@base <http://e.org/x/> . @prefix : <#> . <a> <p> :b . <http://e.org/x/a> <p> <http://é.org/b> .", language: .turtle)
+        #expect(graph.nodes.map(\.detail) == ["http://e.org/x/a", "http://e.org/x/#b", "http://é.org/b"])
+    }
+
+    @Test func pointsAtTheDescription() throws {
+        let text = header + "ex:a ex:p ex:b .\nex:b ex:p 1 ."
+        let node = try #require(RDFGraph(text, language: .turtle).nodes.first { $0.label == "ex:b" })
+        #expect(node.range == (text as NSString).range(of: "ex:b", options: .backwards))
+    }
+
+    @Test func bigFilesAreCut() {
+        let text = header + (0..<900).map { "ex:n\($0) ex:p ex:n\($0 + 1) ." }.joined(separator: "\n")
+        let graph = RDFGraph(text, language: .turtle, limit: 100)
+        #expect(graph.nodes.count == 100 && graph.total == 901 && graph.edges.count == 99)
+    }
+
+    @Test func layoutKeepsBoxesApartAndKnownOnesInPlace() {
+        let sizes = [CGSize](repeating: CGSize(width: 90, height: 28), count: 24)
+        let edges = (1..<24).map { (from: $0 / 3, to: $0, length: 150.0) }
+        let places = RDFLayout.places(sizes: sizes, edges: edges)
+        for i in 0..<24 {
+            for j in 0..<i { #expect(abs(places[i].x - places[j].x) >= 90 || abs(places[i].y - places[j].y) >= 28) }
+        }
+        #expect(places == RDFLayout.places(sizes: sizes, edges: edges))
+        let known = Dictionary(uniqueKeysWithValues: (0..<23).map { ($0, places[$0]) })
+        let after = RDFLayout.places(sizes: sizes, edges: edges, known: known)
+        #expect((0..<23).allSatisfy { hypot(after[$0].x - places[$0].x, after[$0].y - places[$0].y) < 60 })
+        #expect(RDFLayout.places(sizes: [], edges: []).isEmpty)
+    }
+}
+
 struct ImportLookupTests {
     private let code = "import sys\nfrom pathlib import Path\nfrom tools import check_site, other as renamed\nimport numpy as np, os.path\n\nresult = check_site(url)\n"
 

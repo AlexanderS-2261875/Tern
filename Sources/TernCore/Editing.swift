@@ -190,16 +190,24 @@ public enum Editing {
         return voidTags.contains(name.lowercased()) ? nil : "</\(name)>"
     }
 
-    /// Where a new `@prefix` line belongs: after the last one, or after leading comments.
-    public static func declarePrefix(_ name: String, iri: String, in text: String, language: Language) -> Edit {
+    /// Where a new `@prefix` line belongs: after the last one, or after the comments a file starts with.
+    public static func declarePrefix(_ name: String, iri: String, in text: String, language: Language, before use: Int? = nil) -> Edit {
+        declarePrefixes([(name, iri)], in: text, language: language, before: use)
+    }
+
+    /// `use` is where the prefixes are needed: declarations further down do not reach it.
+    static func declarePrefixes(_ prefixes: [(name: String, iri: String)], in text: String, language: Language, before use: Int? = nil) -> Edit {
         let ns = text as NSString
         let sparql = language == .sparql
-        let line = sparql ? "PREFIX \(name): <\(iri)>\n" : "@prefix \(name): <\(iri)> .\n"
+        let lines = prefixes.map { sparql ? "PREFIX \($0.name): <\($0.iri)>\n" : "@prefix \($0.name): <\($0.iri)> .\n" }.joined()
+        let end = use.map { ns.lineRange(for: NSRange(location: min($0, ns.length), length: 0)).location } ?? ns.length
         let existing = try! NSRegularExpression(pattern: #"^[ \t]*@?(?:prefix|base)\s[^\n]*\n?"#, options: [.anchorsMatchLines, .caseInsensitive])
-        let last = existing.matches(in: text, range: NSRange(location: 0, length: ns.length)).last
-        let location = last.map { NSMaxRange($0.range) } ?? 0
+        let last = existing.matches(in: text, range: NSRange(location: 0, length: end)).last
+        // Comments belong to the file, not to what comes next, when an empty line follows them.
+        let opening = text.range(of: #"\A(?:[ \t]*#[^\n]*\n)+[ \t]*\n"#, options: .regularExpression).map { NSMaxRange(NSRange($0, in: text)) } ?? 0
+        let location = last.map { NSMaxRange($0.range) } ?? (opening <= end ? opening : 0)
         let needsNewline = location > 0 && ns.character(at: location - 1) != 10
-        let replacement = (needsNewline ? "\n" : "") + line + (last == nil && ns.length > 0 ? "\n" : "")
+        let replacement = (needsNewline ? "\n" : "") + lines + (last == nil && ns.length > location ? "\n" : "")
         return Edit(range: NSRange(location: location, length: 0), replacement: replacement,
                     selection: NSRange(location: location + replacement.utf16.count, length: 0))
     }

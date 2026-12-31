@@ -31,6 +31,7 @@ final class Assist {
         self.editor = editor
         self.document = document
         view.onType = { [weak self] in self?.typed($0) }
+        view.onPaste = { [weak self] in self?.declarePrefixes(in: $0) }
         view.onKey = { [weak self] in self?.handle($0) ?? false }
         view.onHover = { [weak self] in self?.hovered($0) }
     }
@@ -65,6 +66,7 @@ final class Assist {
     private func typed(_ text: String) {
         hideHover()
         if document.language == .python, text == "(" || text == "," { showHint() }
+        if text == ":", completePrefix() { return }
         guard completesWhileTyping, !isCompleting, let character = text.last else { return }
         let range = view.rangeForUserCompletion
         let isMember = text == "." && document.server != nil
@@ -76,6 +78,23 @@ final class Assist {
             if document.server == nil, range.length < 2 { return }
         }
         complete()
+    }
+
+    /// After the colon of `rdfs:`, writes its declaration if there is none. Returns whether that was all there was to complete.
+    private func completePrefix() -> Bool {
+        if let ending = Prefixes.ending(at: caret, in: view.string, language: document.language) {
+            hideCompletion()
+            view.apply(.init(range: NSRange(location: caret, length: 0), replacement: ending, selection: NSRange(location: caret + ending.utf16.count, length: 0)))
+            return true
+        }
+        declarePrefixes(in: view.rangeForUserCompletion)
+        return false
+    }
+
+    /// Declares the well-known prefixes used in a part of the text, above it, and leaves the caret where it is.
+    private func declarePrefixes(in range: NSRange) {
+        guard let edit = Prefixes.declarations(for: range, in: view.string, language: document.language) else { return }
+        view.insertAbove(edit)
     }
 
     private func isCode(at offset: Int) -> Bool {
@@ -156,7 +175,8 @@ final class Assist {
 
     private func show() {
         let typed = code.substring(with: NSRange(location: start, length: max(0, caret - start)))
-        let items = CompletionRanking.rank(candidates, typed: typed)
+        // A prefix alone, once it is typed, is nothing to choose.
+        let items = CompletionRanking.rank(candidates, typed: typed).filter { !($0.insertion == typed && typed.hasSuffix(":")) }
         guard !items.isEmpty, !(items.count == 1 && items[0].insertion == typed && items[0].additional.isEmpty) else { return hideCompletion(cancel: false) }
         list.update(items, typed: typed)
         hideHover()
@@ -175,7 +195,18 @@ final class Assist {
             let takesNothing = item.detail?.contains("\(item.label)()") ?? false
             offset += takesNothing ? 2 : 1
         }
-        let edits = [LSP.TextEdit(range: range, text: text)] + item.additional
+        var additional = item.additional
+        if Prefixes.areDeclared(in: document.language) {
+            // Judged by the text as it will be, with the word in place.
+            let after = code.replacingCharacters(in: range, with: text), end = range.location + text.utf16.count
+            if let ending = Prefixes.ending(at: end, in: after, language: document.language) {
+                text += ending
+                offset = text.utf16.count
+            } else if let edit = Prefixes.declarations(for: NSRange(location: range.location, length: text.utf16.count), in: after, language: document.language) {
+                additional.append(edit)
+            }
+        }
+        let edits = [LSP.TextEdit(range: range, text: text)] + additional
         // Merging checks that the edits fit the text and says where the caret ends up.
         guard let merged = Editing.merge(edits, in: code, caret: offset) else { return }
         // Last in the text first, so that each range still holds; at one spot the word goes in before the import.

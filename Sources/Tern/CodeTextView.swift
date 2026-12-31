@@ -6,6 +6,8 @@ class CodeTextView: NSTextView {
     var language = Language.plain
     var unit = "    "
     var onType: (String) -> Void = { _ in }
+    /// Told where pasted text ended up.
+    var onPaste: (NSRange) -> Void = { _ in }
     var onKey: (NSEvent) -> Bool = { _ in false }
     var onHover: (Int?) -> Void = { _ in }
     var drawNotes: (NSRect) -> Void = { _ in }
@@ -40,6 +42,24 @@ class CodeTextView: NSTextView {
         scrollRangeToVisible(selection)
     }
 
+    /// Adds something before the caret, such as a declaration, without moving the text the user is looking at.
+    func insertAbove(_ edit: LSP.TextEdit) {
+        let selection = selectedRange()
+        guard NSMaxRange(edit.range) <= selection.location else { return }
+        let isOutOfSight = edit.range.location < characterIndexForInsertion(at: NSPoint(x: 0, y: visibleRect.minY))
+        let old = firstRect(forCharacterRange: selection, actualRange: nil)
+        breakUndoCoalescing()
+        restoreSelectionOnUndo(selection)
+        super.insertText(edit.text, replacementRange: edit.range)
+        setSelectedRange(NSRange(location: selection.location + edit.text.utf16.count - edit.range.length, length: selection.length))
+        breakUndoCoalescing()
+        if isOutOfSight {
+            let moved = old.minY - firstRect(forCharacterRange: selectedRange(), actualRange: nil).minY
+            scroll(NSPoint(x: visibleRect.minX, y: visibleRect.minY + moved))
+        }
+        scrollRangeToVisible(selectedRange())
+    }
+
     /// Left to itself, undo selects whatever it puts back. Registered before an edit, this runs after its undo.
     private func restoreSelectionOnUndo(_ selection: NSRange) {
         undoManager?.registerUndo(withTarget: self) { view in
@@ -51,6 +71,9 @@ class CodeTextView: NSTextView {
     // MARK: Typing
 
     private static let pairs: [String: String] = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"]
+
+    /// In Turtle `<` always opens an IRI; elsewhere it can mean "less than", or start an arrow.
+    private func closer(for typed: String) -> String? { typed == "<" && language.isTurtleFamily && language != .notation3 ? ">" : Self.pairs[typed] }
 
     private var isProse: Bool { language == .plain || language == .markdown }
 
@@ -68,15 +91,15 @@ class CodeTextView: NSTextView {
         let next = character(at: NSMaxRange(selection))
         let previous = character(at: selection.location - 1)
 
-        if selection.length > 0, let closer = Self.pairs[typed] {
+        if selection.length > 0, let closer = closer(for: typed) {
             let inner = code.substring(with: selection)
             return apply(.init(range: selection, replacement: typed + inner + closer,
                                selection: NSRange(location: selection.location + 1, length: selection.length)))
         }
-        if selection.length == 0, next == typed, Self.pairs.values.contains(typed) {
+        if selection.length == 0, next == typed, Self.pairs.values.contains(typed) || (typed == ">" && language.isTurtleFamily) {
             return setSelectedRange(NSRange(location: selection.location + 1, length: 0))
         }
-        if selection.length == 0, let closer = Self.pairs[typed] {
+        if selection.length == 0, let closer = closer(for: typed) {
             let isQuote = closer == typed
             let nextIsOpen = next.map { " \t\n)]},;:.>".contains($0) } ?? true
             let previousBlocksQuote = previous.map { $0 == typed || ($0.first!.isLetter && !isStringPrefix(before: selection.location)) || $0.first!.isNumber } ?? false
@@ -129,7 +152,7 @@ class CodeTextView: NSTextView {
         let selection = selectedRange()
         guard selection.length == 0, selection.location > 0, !hasMarkedText() else { return super.deleteBackward(sender) }
         let caret = selection.location
-        if !isProse, let previous = character(at: caret - 1), let next = character(at: caret), Self.pairs[previous] == next {
+        if !isProse, let previous = character(at: caret - 1), let next = character(at: caret), closer(for: previous) == next {
             return apply(.init(range: NSRange(location: caret - 1, length: 2), replacement: "",
                                selection: NSRange(location: caret - 1, length: 0)))
         }
@@ -155,6 +178,13 @@ class CodeTextView: NSTextView {
         guard selection.length == 0, !hasMarkedText() else { return super.deleteWordForward(sender) }
         let end = Editing.wordBoundary(in: code, from: selection.location, forward: true)
         super.insertText("", replacementRange: NSRange(location: selection.location, length: end - selection.location))
+    }
+
+    override func paste(_ sender: Any?) {
+        let start = selectedRange().location
+        super.paste(sender)
+        let end = selectedRange().location
+        if end > start { onPaste(NSRange(location: start, length: end - start)) }
     }
 
     // MARK: Commands

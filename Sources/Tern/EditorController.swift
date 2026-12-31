@@ -493,6 +493,14 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         if document.language == .python, line.range(of: #"^\s*(import|from)\b"#, options: .regularExpression) != nil {
             return importableModules.map { .init(word: $0, kind: .module) }
         }
+        if Prefixes.areDeclared(in: document.language), Prefixes.isDeclaring(at: NSMaxRange(typed), in: content) {
+            // Accepting one writes the rest of its declaration.
+            return Prefixes.names.filter { !Prefixes.isDeclared($0, in: text) }.map { name in
+                var item = LSP.Completion(word: name + ":", kind: .module)
+                item.detail = Prefixes.iri(for: name)
+                return item
+            }
+        }
         let pattern = document.language.isTurtleFamily || document.language == .sparql
             ? #"[?@]?[\p{L}_][\p{L}\p{N}_\-]*(?::[\p{L}\p{N}_\-]*)?"#
             : document.language == .css || document.language == .html ? #"[\p{L}_][\p{L}\p{N}_\-]+"# : #"[\p{L}_][\p{L}\p{N}_]+"#

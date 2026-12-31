@@ -9,6 +9,7 @@ A small native macOS code editor for Python, web and RDF work. Swift, AppKit and
 - **[Python](#python-and-uv)** with completion, checks and the right uv environment for each file
 - **[Notebooks](#notebooks)** that run in the same window, no browser needed
 - **[Graphs](#graphs)** from formulas with Python ranges, typeset as you type
+- **[RDF](#rdf)** with checks, prefixes that declare themselves, and the graph beside the text
 - **[PDFs](#pdf)** with highlighting, drawing and forms, and **[pictures](#pictures)** down to the pixel
 - **[On the iPad](#ipad)**: write on your PDFs with the Pencil, and find it in the same files on the Mac
 - **[Video and audio](#video-and-audio)** in a player made for lectures: speed, subtitles, repeats and times in your notes
@@ -235,9 +236,21 @@ It handles colors, the prompt, and full-screen programs such as `less` and `vim`
 
 ## RDF
 
-Turtle, TriG, N-Triples and N-Quads have a full syntax check, undeclared prefixes included, and common
-prefixes can be declared with one click. SPARQL is checked for undeclared prefixes only. RDF/XML and JSON-LD
-are checked as XML and JSON.
+Turtle, TriG, N-Triples and N-Quads have a full syntax check, undeclared prefixes included. SPARQL is checked for
+undeclared prefixes only. RDF/XML and JSON-LD are checked as XML and JSON.
+
+Common prefixes declare themselves: type or paste `rdfs:` in Turtle, TriG, Notation3 or SPARQL, and
+`@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .` is added at the top if it was not there. After `@prefix`, Tern offers the
+names it knows and writes the rest of the line. A file that was opened with one missing has a button for it.
+
+⇧⌘M shows a Turtle, TriG, N-Triples or N-Quads file as a graph beside its text, and follows what you type.
+
+<p align="center"><img src="docs/rdf.png" width="820" alt="A Turtle file with its graph beside it"></p>
+
+- Click a node to find it in the text, point at it to see what it is linked to, drag it to move it
+- Drag or scroll to move, pinch or ⌘-scroll to zoom. Right-click to copy a picture of the whole graph
+- Types and Values below it take those out of the picture; types are then written under each name
+- A list `( … )` is one node with numbered links, and named graphs are drawn together. Of a big file, the first 400 nodes are shown
 
 ## Code
 

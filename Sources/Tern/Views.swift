@@ -90,6 +90,9 @@ struct ContentView: View {
                         if document.showsPreview, document.language == .markdown {
                             Paint.border.frame(width: 1)
                             MarkdownPreview(model: model, document: document, version: document.textVersion).frame(maxWidth: .infinity)
+                        } else if document.showsPreview, RDFGraph.reads(document.language) {
+                            Paint.border.frame(width: 1)
+                            RDFGraphView(document: document) { model.active === document }.id(document.id).frame(maxWidth: .infinity)
                         }
                     }
                 } else {
@@ -129,8 +132,10 @@ private struct TopBar: View {
                     .help("Run the current file (⌘R)")
             }
             if model.canPreview {
-                BarButton(title: "Preview", symbol: "rectangle.righthalf.inset.filled", isOn: model.active?.showsPreview == true) { model.togglePreview() }
-                    .help("Show or hide the Markdown preview (⇧⌘M)")
+                let isRDF = model.active?.language != .markdown
+                BarButton(title: isRDF ? "Graph" : "Preview", symbol: isRDF ? "point.3.connected.trianglepath.dotted" : "rectangle.righthalf.inset.filled",
+                          isOn: model.active?.showsPreview == true) { model.togglePreview() }
+                    .help(isRDF ? "Show or hide the graph of this file (⇧⌘M)" : "Show or hide the Markdown preview (⇧⌘M)")
             }
             if let document = model.active {
                 BarButton(title: "Share", symbol: "square.and.arrow.up") { model.share(document, under: model.shareAnchor) }
@@ -272,7 +277,7 @@ private struct WindowSetup: NSViewRepresentable {
 }
 
 /// Shows the pane of the active document. Each document keeps its own, with its scroll position and undo.
-private struct PaneHost: NSViewRepresentable {
+struct PaneHost: NSViewRepresentable {
     let pane: NSView
     /// What takes the keyboard when the pane appears.
     var focus: NSView?

@@ -482,7 +482,7 @@ final class AppModel {
         terminal.start(in: folder ?? active?.url?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser)
     }
 
-    var canPreview: Bool { active?.language == .markdown }
+    var canPreview: Bool { active.map { $0.language == .markdown || RDFGraph.reads($0.language) } ?? false }
 
     func togglePreview() {
         guard let active, canPreview else { return NSSound.beep() }
@@ -1144,7 +1144,8 @@ final class AppModel {
         case .declarePrefix(let name, let iri):
             let view = document.editor.textView
             let selection = view.selectedRange()
-            let edit = Editing.declarePrefix(name, iri: iri, in: document.editor.text, language: document.language)
+            let edit = Editing.declarePrefix(name, iri: iri, in: document.editor.text, language: document.language,
+                                             before: document.problems.first { $0.fix == fix }?.range.location)
             view.apply(edit)
             // Stay where the user was working.
             if selection.location >= edit.range.location {

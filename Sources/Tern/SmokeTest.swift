@@ -8,7 +8,7 @@ import TernCore
 
 /// Drives the real app and saves pictures of its window. Only in debug builds:
 /// TERN_SMOKE=<demo folder> TERN_SHOTS=<output folder> swift run Tern
-/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups, media, screen or safety runs one part.
+/// TERN_ONLY=readme takes the pictures of the README. TERN_ONLY=notebook, pdf, graph, completion, moves, windows, groups, media, rdf, screen or safety runs one part.
 enum SmokeTest {
     static func startIfRequested(_ model: AppModel) {
         let variables = ProcessInfo.processInfo.environment
@@ -34,6 +34,8 @@ enum SmokeTest {
                 await runMedia(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "groups" {
                 await runGroups(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
+            } else if variables["TERN_ONLY"] == "rdf" {
+                await runRDF(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else if variables["TERN_ONLY"] == "windows" {
                 await runWindows(model, demo: URL(filePath: demo), shots: URL(filePath: shots))
             } else {
@@ -74,6 +76,129 @@ enum SmokeTest {
         await pause(100)
         while model.runner.isRunning { await pause(50) }
         await pause(200)
+    }
+
+    /// Prefixes that declare themselves, and the graph beside the text.
+    private static func runRDF(_ model: AppModel, demo: URL, shots: URL) async {
+        let file = demo.appending(path: "smoke.ttl")
+        try? "# Demo\n\n@prefix ex: <http://example.org/> .\n\n".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        model.open(file)
+        await pause(500)
+        let document = model.active!, view = document.editor.textView
+        model.window?.makeFirstResponder(view)
+        func type(_ text: String, in other: CodeTextView? = nil) async {
+            for character in text {
+                (other ?? view).insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                await pause(15)
+            }
+        }
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        await type("ex:Person a rdfs:")
+        await pause(300)
+        check("a used prefix declares itself", view.string == "# Demo\n\n@prefix ex: <http://example.org/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\nex:Person a rdfs:", view.string)
+        check("the caret stays", view.selectedRange().location == view.string.utf16.count)
+        check("completion goes on", document.editor.assist.shownCompletions.contains { $0.label == "rdfs:Class" }, document.editor.assist.shownCompletions.map(\.label))
+        await shot("rdf-1-prefix", shots)
+        await type("Cla")
+        await pause(200)
+        document.editor.assist.accept()
+        check("completion is accepted", view.string.hasSuffix("a rdfs:Class"), view.string.suffix(30))
+        await type(" .\nex:Student owl")
+        await pause(300)
+        await type(":")
+        view.undoManager?.undo()
+        await pause(100)
+        check("undo takes the declaration back", !view.string.contains("@prefix owl"), view.string)
+        document.editor.assist.dismiss()
+        view.setSelectedRange((view.string as NSString).range(of: "ex:Student[^\\n]*", options: .regularExpression))
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("ex:Student a owl:Class ; rdfs:subClassOf ex:Person .\nex:ann a ex:Student ; foaf:name \"Ann\" ; foaf:knows ex:bob ; ex:born \"1999-01-02\"^^xsd:date .\nex:bob a ex:Person ; foaf:knows ex:ann ; ex:address [ ex:city \"Ghent\" ; ex:zip 9000 ] ; ex:likes ( ex:tea ex:cake ) .\n", forType: .string)
+        view.paste(nil)
+        await pause(1200)
+        check("pasted prefixes are declared", ["owl", "foaf", "xsd"].allSatisfy { view.string.contains("@prefix \($0): <") } && document.problems.isEmpty, document.problems)
+        view.setSelectedRange(NSRange(location: 8, length: 0))
+        await type("\n")
+        view.setSelectedRange(NSRange(location: 8, length: 0))
+        await type("@prefix sk")
+        await pause(300)
+        check("declaring offers known names", document.editor.assist.shownCompletions.first?.label == "skos:", document.editor.assist.shownCompletions.map(\.label))
+        document.editor.assist.accept()
+        check("accepting writes the rest", view.string.contains("@prefix skos: <http://www.w3.org/2004/02/skos/core#> ."), view.string.prefix(120))
+        await type("\n@prefix prov:")
+        check("the colon writes the rest", view.string.contains("@prefix prov: <http://www.w3.org/ns/prov#> ."), view.string.prefix(200))
+        await type("\n@prefix my: <http://my#> .\n")
+        check("angle brackets close", view.string.contains("@prefix my: <http://my#> .\n"), view.string.prefix(260))
+        await pause(900)
+        check("no problems left", document.problems.isEmpty, document.problems)
+
+        check("a turtle file has a graph", model.canPreview)
+        model.togglePreview()
+        await pause(1500)
+        let viewer = document.rdf
+        check("the graph shows", viewer.pane.window != nil && viewer.graph.nodes.contains { $0.label == "ex:ann" }, viewer.graph.nodes.map(\.label))
+        await shot("rdf-2-graph", shots)
+        let before = Dictionary(uniqueKeysWithValues: zip(viewer.graph.nodes.map(\.label), viewer.places))
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        await type("ex:eve foaf:knows ex:ann .\n")
+        await pause(1500)
+        check("the graph follows typing", viewer.graph.nodes.contains { $0.label == "ex:eve" })
+        let after = Dictionary(uniqueKeysWithValues: zip(viewer.graph.nodes.map(\.label), viewer.places))
+        check("and what was there stays", ["ex:ann", "ex:bob", "ex:Person"].allSatisfy { hypot(after[$0]!.x - before[$0]!.x, after[$0]!.y - before[$0]!.y) < 60 })
+        // A click on a node finds it in the text.
+        if let bob = viewer.graph.nodes.firstIndex(where: { $0.label == "ex:bob" }), let window = viewer.pane.window {
+            let place = viewer.pane.convert(viewer.point(of: bob), to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                .mouseEvent(with: type, location: place, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            viewer.pane.mouseMoved(with: event(.mouseMoved))
+            check("pointing lights a node up", viewer.hovered == bob)
+            await shot("rdf-3-hover", shots)
+            viewer.pane.mouseDown(with: event(.leftMouseDown))
+            viewer.pane.mouseUp(with: event(.leftMouseUp))
+            await pause(200)
+            let line = (view.string as NSString).substring(with: (view.string as NSString).lineRange(for: view.selectedRange()))
+            check("a click finds it in the text", line.hasPrefix("ex:bob a"), line)
+            viewer.pane.mouseExited(with: event(.mouseMoved))
+        } else { check("ex:bob is in the graph", false) }
+        viewer.showsTypes = false
+        viewer.arrange()
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause(1000)
+        await shot("rdf-4-dark", shots)
+        let picture = viewer.pane.picture()
+        check("a picture can be copied", (picture?.size.width ?? 0) > 100)
+        if let data = picture?.tiffRepresentation { try? data.write(to: shots.appending(path: "rdf-5-picture.tiff")) }
+
+        let big = demo.appending(path: "big.ttl")
+        try? ("@prefix ex: <http://e/> .\n" + (0..<3000).map { "ex:n\($0) ex:part ex:n\($0 / 4) ." }.joined(separator: "\n")).write(to: big, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: big) }
+        model.open(big)
+        model.togglePreview()
+        for _ in 0..<200 where model.active!.rdf.graph.nodes.isEmpty { await pause(100) }
+        check("a big file shows its first part", model.active!.rdf.graph.nodes.count == 400 && model.active!.rdf.graph.total == 3000)
+        await shot("rdf-6-big", shots)
+        // Far down, the line added at the top must not move the text under the caret.
+        let long = model.active!.editor.textView
+        model.active!.editor.goTo(line: 1500)
+        await pause(400)
+        long.setSelectedRange(NSRange(location: NSMaxRange((long.string as NSString).lineRange(for: long.selectedRange())) - 1, length: 0))
+        await type(" ", in: long)
+        await type("rdfs", in: long)
+        let spot = long.firstRect(forCharacterRange: long.selectedRange(), actualRange: nil).minY
+        await type(":", in: long)
+        await pause(300)
+        let moved = long.firstRect(forCharacterRange: long.selectedRange(), actualRange: nil).minY
+        check("text stays put in a long file", long.string.contains("@prefix rdfs: <") && abs(spot - moved) < 1.5, "\(spot) \(moved)")
+        while long.undoManager?.canUndo == true { long.undoManager?.undo() }
+        await pause(100)
+        model.close(model.active!)
+        await pause(300)
+        check("closing the graph's tab is safe", model.active === document)
+        model.togglePreview()
+        await pause(200)
+        check("the graph closes", viewer.pane.window == nil)
     }
 
     /// What must hold when things go wrong: a crash, a stubborn program, text that changes during a rename.
